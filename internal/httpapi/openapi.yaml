@@ -1,0 +1,897 @@
+openapi: 3.0.3
+info:
+  title: TradePilot API
+  version: 0.1.0
+  description: 多租户订单、库存与商家运营助手
+security:
+  - bearerAuth: []
+paths:
+  /healthz:
+    get:
+      summary: 检查 API 和数据库连接
+      security: []
+      responses:
+        '200': {description: 数据库可用}
+        '503': {description: 数据库不可用}
+  /api/v1/auth/login:
+    post:
+      summary: 用邮箱和密码登录
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: {type: string, format: email, example: admin@orchard.example}
+                password: {type: string, format: password}
+      responses:
+        '200':
+          description: 返回 token 及当前用户身份，复制 token 后点击 Authorize
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: {type: string}
+                  actor:
+                    type: object
+                    properties:
+                      tenant_id: {type: integer, format: int64}
+                      user_id: {type: integer, format: int64}
+                      role: {type: string, enum: [admin, staff, platform_admin]}
+                      email: {type: string, format: email}
+                      tenant_name: {type: string}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /api/v1/auth/register:
+    post:
+      summary: 注册店铺和首位管理员
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [shop_name, email, password]
+              properties:
+                shop_name: {type: string, maxLength: 100}
+                email: {type: string, format: email}
+                password: {type: string, format: password, minLength: 6, maxLength: 18}
+      responses:
+        '201': {description: 店铺已开通}
+        '409': {description: 邮箱已注册}
+        '429': {description: 请求频率超限}
+  /api/v1/auth/invitations/preview:
+    post:
+      summary: 查看员工邀请中的姓名、邮箱和店铺
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: {type: string, minLength: 64, maxLength: 64}
+      responses:
+        '200': {description: 返回受邀姓名、邮箱、店铺和有效期}
+        '404': {description: 邀请无效或已使用}
+  /api/v1/auth/invitations/accept:
+    post:
+      summary: 验证邀请并创建员工账号
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, password]
+              properties:
+                token: {type: string, minLength: 64, maxLength: 64}
+                password: {type: string, format: password, minLength: 6, maxLength: 18}
+                name: {type: string, maxLength: 80, description: 仅接受未记录姓名的旧邀请时必填}
+      responses:
+        '201': {description: 员工账号已创建}
+        '404': {description: 邀请无效或已使用}
+        '409': {description: 邮箱已注册}
+  /api/v1/auth/me:
+    get:
+      summary: 获取当前账号身份
+      responses:
+        '200': {description: 当前账号的邮箱、角色及店铺}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /api/v1/auth/logout:
+    post:
+      summary: 注销当前会话
+      responses:
+        '204': {description: 会话已撤销}
+  /api/v1/team/accounts:
+    get:
+      summary: 查询本店铺的账号（店铺管理员）
+      parameters:
+        - $ref: '#/components/parameters/BeforeID'
+        - $ref: '#/components/parameters/Search'
+      responses:
+        '200': {description: 本店铺账号列表，包含员工姓名，可按姓名或邮箱搜索}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/v1/team/accounts/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    patch:
+      summary: 启用或停用本店铺员工
+      requestBody: {$ref: '#/components/requestBodies/AccountStatus'}
+      responses:
+        '204': {description: 已更新账号状态}
+        '404': {$ref: '#/components/responses/NotFound'}
+    delete:
+      summary: 删除本店铺已停用的员工
+      responses:
+        '204': {description: 员工已移出店铺列表，保留操作记录}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {description: 员工仍处于启用状态}
+  /api/v1/team/accounts/{id}/name:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    patch:
+      summary: 修改本店铺员工姓名
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 80}
+      responses:
+        '204': {description: 姓名已更新}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /api/v1/team/invitations:
+    post:
+      summary: 为本店铺生成一次性员工邀请
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, name]
+              properties:
+                email: {type: string, format: email}
+                name: {type: string, minLength: 1, maxLength: 80}
+      responses:
+        '201': {description: 返回一次性邀请令牌和有效期}
+        '409': {description: 邮箱已注册或店铺已停用}
+  /api/v1/team/audit:
+    get:
+      summary: 查询本店铺的账号操作日志
+      parameters:
+        - $ref: '#/components/parameters/BeforeID'
+      responses:
+        '200': {description: 本店铺操作记录}
+  /api/v1/shop/profile:
+    get:
+      summary: 查看本店铺基本信息（店铺管理员）
+      responses:
+        '200': {description: 店铺名称、联系电话和店铺地址}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    put:
+      summary: 修改本店铺基本信息（店铺管理员）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 100}
+                contact_phone: {type: string, maxLength: 40}
+                address: {type: string, maxLength: 240}
+      responses:
+        '200': {description: 已保存并返回当前店铺资料}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/v1/platform/shops:
+    get:
+      summary: 查询平台店铺（平台管理员）
+      parameters:
+        - $ref: '#/components/parameters/BeforeID'
+        - $ref: '#/components/parameters/Search'
+      responses:
+        '200': {description: 店铺及启用状态}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/v1/platform/shops/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    patch:
+      summary: 启用或停用店铺（平台管理员）
+      requestBody: {$ref: '#/components/requestBodies/AccountStatus'}
+      responses:
+        '204': {description: 已更新店铺状态}
+        '409': {description: 启用的店铺需要一位启用的管理员}
+  /api/v1/platform/accounts:
+    get:
+      summary: 查询商家账号（平台管理员）
+      parameters:
+        - $ref: '#/components/parameters/BeforeID'
+        - $ref: '#/components/parameters/Search'
+        - name: tenant_id
+          in: query
+          schema: {type: integer, format: int64, minimum: 0}
+      responses:
+        '200': {description: 商家管理员和员工账号}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/v1/platform/accounts/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    patch:
+      summary: 启用或停用商家账号（平台管理员）
+      requestBody: {$ref: '#/components/requestBodies/AccountStatus'}
+      responses:
+        '204': {description: 已更新账号状态}
+        '409': {description: 启用店铺须保留一位启用的管理员}
+  /api/v1/platform/audit:
+    get:
+      summary: 查询平台账号操作日志
+      parameters:
+        - $ref: '#/components/parameters/BeforeID'
+      responses:
+        '200': {description: 账号与店铺操作记录}
+  /api/v1/products:
+    get:
+      summary: 查询商品
+      parameters:
+        - $ref: '#/components/parameters/AfterID'
+      responses:
+        '200':
+          description: 当前商家的商品，按 ID 升序
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/Product'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+    post:
+      summary: 创建商品（管理员）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: {type: string, maxLength: 120, example: 挂耳咖啡}
+      responses:
+        '201':
+          description: 商品已创建
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Product'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/v1/catalog/items:
+    get:
+      summary: 按名称、编码或状态查询本店商品
+      parameters:
+        - $ref: '#/components/parameters/AfterID'
+        - name: q
+          in: query
+          schema: {type: string, maxLength: 120}
+        - name: status
+          in: query
+          schema: {type: string, enum: [active, inactive]}
+      responses:
+        '200':
+          description: 当前页商品和下一页游标
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: '#/components/schemas/SKU'
+                        - type: object
+                          properties:
+                            name: {type: string}
+                            unused: {type: boolean, description: 库存为零且无使用记录}
+                  next_after_id: {type: integer, format: int64}
+    post:
+      summary: 新增商品编码和初始库存（管理员）
+      description: 传入新商品名称或已有商品 ID。商品编码、初始库存和期初流水在同一事务中保存。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, price_cents, safety_stock, initial_stock]
+              oneOf:
+                - required: [name]
+                - required: [product_id]
+              properties:
+                name: {type: string, maxLength: 120, example: 挂耳咖啡}
+                product_id: {type: integer, format: int64, minimum: 1}
+                code: {type: string, maxLength: 80, example: COFFEE-01}
+                price_cents: {type: integer, format: int64, minimum: 0, maximum: 1000000000, example: 1990}
+                safety_stock: {type: integer, format: int64, minimum: 0, maximum: 1000000, example: 8}
+                initial_stock: {type: integer, format: int64, minimum: 0, maximum: 1000000, example: 10}
+      responses:
+        '201':
+          description: 商品编码和初始库存已保存
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SKU'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {description: 商品编码已存在}
+  /api/v1/catalog/items/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    put:
+      summary: 修改商品名称、编码、单价和安全库存（管理员）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, code, price_cents, safety_stock]
+              properties:
+                name: {type: string, maxLength: 120, example: 挂耳咖啡}
+                code: {type: string, maxLength: 80, example: COFFEE-01}
+                price_cents: {type: integer, format: int64, minimum: 0, maximum: 1000000000, example: 1990}
+                safety_stock: {type: integer, format: int64, minimum: 0, maximum: 1000000, example: 8}
+      responses:
+        '204': {description: 商品资料已更新}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {description: 编码重复或该编码已有业务记录}
+    delete:
+      summary: 删除未使用的商品编码（管理员）
+      responses:
+        '204': {description: 商品编码已删除}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {description: 该编码有库存或业务记录}
+  /api/v1/catalog/items/{id}/status:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    patch:
+      summary: 启用或停用商品编码（管理员）
+      requestBody: {$ref: '#/components/requestBodies/AccountStatus'}
+      responses:
+        '204': {description: 商品状态已更新}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /api/v1/skus:
+    get:
+      summary: 查询商品编码和库存
+      parameters:
+        - $ref: '#/components/parameters/AfterID'
+        - name: low_stock
+          in: query
+          description: 仅查库存低于安全库存的 SKU
+          schema: {type: boolean, default: false}
+      responses:
+        '200':
+          description: 当前商家的 SKU，按 ID 升序
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/SKU'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+    post:
+      summary: 创建商品编码（管理员）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/SKUSettings'
+                - type: object
+                  required: [product_id, code]
+                  properties:
+                    product_id: {type: integer, format: int64, minimum: 1, example: 1}
+                    code: {type: string, maxLength: 80, example: COFFEE-01}
+      responses:
+        '201':
+          description: SKU 已创建，初始库存为 0
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SKU'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {description: 商品编码已存在}
+  /api/v1/skus/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    put:
+      summary: 更新 SKU 单价与安全库存（管理员）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SKUSettings'}
+      responses:
+        '200':
+          description: 已更新的 SKU
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SKU'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /api/v1/skus/{id}/adjustments:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    post:
+      summary: 入库或手工调整库存（管理员）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [delta, reason]
+              properties:
+                delta: {type: integer, format: int64, minimum: -1000000, maximum: 1000000, example: 10}
+                reason: {type: string, maxLength: 120, example: 期初入库}
+      responses:
+        '200':
+          description: 调整后的库存
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  stock: {type: integer, format: int64}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {description: 调整会导致负库存}
+  /api/v1/skus/{id}/movements:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    get:
+      summary: 查询库存流水
+      parameters:
+        - $ref: '#/components/parameters/BeforeID'
+      responses:
+        '200':
+          description: 库存流水，按 ID 降序
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id: {type: integer, format: int64}
+                    order_id: {type: integer, format: int64}
+                    purchase_receipt_id: {type: integer, format: int64}
+                    delta: {type: integer, format: int64}
+                    reason: {type: string}
+                    created_at: {type: string, format: date-time}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /api/v1/orders:
+    get:
+      summary: 查询订单列表
+      parameters:
+        - $ref: '#/components/parameters/BeforeID'
+        - name: status
+          in: query
+          schema: {$ref: '#/components/schemas/OrderStatus'}
+      responses:
+        '200':
+          description: 当前商家的订单摘要，按 ID 降序
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/Order'}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+    post:
+      summary: 手工录单并扣减库存
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: 同一个录单请求重试时用同一个键
+          schema: {type: string, minLength: 1, maxLength: 128, example: demo-order-001}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [customer, items]
+              properties:
+                customer: {type: string, maxLength: 120, example: 演示客户}
+                items:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  items:
+                    type: object
+                    required: [sku_id, quantity]
+                    properties:
+                      sku_id: {type: integer, format: int64, minimum: 1, example: 1}
+                      quantity: {type: integer, format: int64, minimum: 1, maximum: 1000000, example: 3}
+      responses:
+        '200': {$ref: '#/components/responses/OrderResult'}
+        '201':
+          description: 订单首次创建成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Order'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {description: 库存不足，或同一个幂等键已用于不同请求}
+  /api/v1/orders/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    get:
+      summary: 查询订单详情
+      responses:
+        '200': {$ref: '#/components/responses/OrderResult'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /api/v1/orders/{id}/ship:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    post:
+      summary: 标记订单已发货
+      responses:
+        '200': {$ref: '#/components/responses/OrderResult'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {description: 订单已取消}
+  /api/v1/orders/{id}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    post:
+      summary: 取消待发货订单并回补库存
+      responses:
+        '200': {$ref: '#/components/responses/OrderResult'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {description: 订单已发货}
+  /api/v1/notifications:
+    get:
+      summary: 查询当前商家的发货通知
+      parameters:
+        - $ref: '#/components/parameters/BeforeID'
+      responses:
+        '200':
+          description: 已生成的发货通知，按事件 ID 降序
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id: {type: integer, format: int64}
+                    order_id: {type: integer, format: int64}
+                    created_at: {type: string, format: date-time}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /api/v1/imports:
+    get:
+      summary: 查询 CSV 导入批次
+      parameters:
+        - $ref: '#/components/parameters/BeforeID'
+      responses:
+        '200':
+          description: 当前商家的导入批次及处理计数
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/ImportSummary'}}
+    post:
+      summary: 提交待异步处理的 CSV
+      parameters:
+        - name: source
+          in: query
+          required: true
+          description: 渠道名称，用于区分不同渠道的外部订单号
+          schema: {type: string, maxLength: 80, example: offline}
+      requestBody:
+        required: true
+        content:
+          text/csv:
+            schema: {type: string, format: binary}
+      responses:
+        '202':
+          description: 导入批次已入队
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ImportSummary'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '413': {description: 文件超过 1 MiB}
+  /api/v1/imports/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    get:
+      summary: 查看每笔外部订单的导入结果
+      responses:
+        '200':
+          description: 批次进度和订单结果
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ImportSummary'
+                  - type: object
+                    properties:
+                      results:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            external_number: {type: string}
+                            status: {type: string, enum: [queued, processing, succeeded, failed]}
+                            order_id: {type: integer, format: int64}
+                            failure: {type: string}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /api/v1/imports/{id}/retry:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    post:
+      summary: 重新排队失败的导入订单
+      responses:
+        '202':
+          description: 返回重新排队的订单数
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  retried: {type: integer}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /api/v1/purchases:
+    get:
+      summary: 查询采购单（管理员）
+      parameters:
+        - $ref: '#/components/parameters/BeforeID'
+      responses:
+        '200':
+          description: 采购单列表和收货进度
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/Purchase'}}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    post:
+      summary: 创建采购单（管理员）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/SKUQuantities'
+                - type: object
+                  required: [supplier]
+                  properties:
+                    supplier: {type: string, maxLength: 120, example: 咖啡供应商}
+      responses:
+        '201':
+          description: 已创建的采购单
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Purchase'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/v1/purchases/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    get:
+      summary: 查看采购及收货明细（管理员）
+      responses:
+        '200': {$ref: '#/components/responses/PurchaseResult'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /api/v1/purchases/{id}/receive:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    post:
+      summary: 按实际到货数量收货并增加库存（管理员）
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: 同一次收货重试时复用同一个键
+          schema: {type: string, minLength: 1, maxLength: 128, example: receiving-001}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SKUQuantities'}
+      responses:
+        '200': {$ref: '#/components/responses/PurchaseResult'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {description: 数量超过待收量、SKU 未订购或幂等键冲突}
+  /api/v1/reminders:
+    get:
+      summary: 查询发货超时提醒
+      parameters:
+        - $ref: '#/components/parameters/BeforeID'
+      responses:
+        '200':
+          description: 当前商家已生成的发货提醒和订单当前状态
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    order_id: {type: integer, format: int64}
+                    order_status: {$ref: '#/components/schemas/OrderStatus'}
+                    order_created_at: {type: string, format: date-time}
+                    created_at: {type: string, format: date-time}
+  /api/v1/agent/ask:
+    post:
+      summary: 向当前商家的运营助手提问
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [question]
+              properties:
+                question: {type: string, maxLength: 2000, example: 根据近七天的发货量，哪些商品需要补货？}
+      responses:
+        '200':
+          description: 运营助手回答及工具查询结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  answer: {type: string}
+                  evidence:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        tool: {type: string}
+                        data: {}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '502': {description: 模型未能生成回答}
+        '503': {description: 运营助手未配置}
+        '504': {description: 模型调用超时}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer}
+  parameters:
+    Search:
+      name: q
+      in: query
+      schema: {type: string}
+    ID:
+      name: id
+      in: path
+      required: true
+      schema: {type: integer, format: int64, minimum: 1}
+    AfterID:
+      name: after_id
+      in: query
+      description: 用上一页最后一条的 ID 取下一页，每页最多 50 条
+      schema: {type: integer, format: int64, minimum: 0, default: 0}
+    BeforeID:
+      name: before_id
+      in: query
+      description: 用上一页最后一条的 ID 取下一页，每页最多 50 条
+      schema: {type: integer, format: int64, minimum: 0, default: 0}
+  requestBodies:
+    AccountStatus:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [enabled]
+            properties:
+              enabled: {type: boolean, example: false}
+  responses:
+    BadRequest: {description: 请求字段或参数有误}
+    Unauthorized: {description: 登录信息无效或会话已过期}
+    Forbidden: {description: 当前账号缺少管理员权限}
+    NotFound: {description: 当前商家下找不到该资源}
+    OrderResult:
+      description: 当前订单及明细
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Order'}
+    PurchaseResult:
+      description: 当前采购单及收货明细
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Purchase'}
+  schemas:
+    SKUQuantities:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            type: object
+            required: [sku_id, quantity]
+            properties:
+              sku_id: {type: integer, format: int64, minimum: 1, example: 1}
+              quantity: {type: integer, format: int64, minimum: 1, maximum: 1000000, example: 5}
+    ImportSummary:
+      type: object
+      properties:
+        id: {type: integer, format: int64}
+        source: {type: string}
+        created_at: {type: string, format: date-time}
+        total: {type: integer}
+        queued: {type: integer}
+        processing: {type: integer}
+        succeeded: {type: integer}
+        failed: {type: integer}
+    Purchase:
+      type: object
+      properties:
+        id: {type: integer, format: int64}
+        supplier: {type: string}
+        created_at: {type: string, format: date-time}
+        status: {type: string, enum: [ordered, partial, received]}
+        quantity: {type: integer, format: int64}
+        received: {type: integer, format: int64}
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              sku_id: {type: integer, format: int64}
+              sku_code: {type: string}
+              quantity: {type: integer, format: int64}
+              received: {type: integer, format: int64}
+    Product:
+      type: object
+      properties:
+        id: {type: integer, format: int64}
+        name: {type: string}
+    SKUSettings:
+      type: object
+      required: [price_cents, safety_stock]
+      properties:
+        price_cents: {type: integer, format: int64, minimum: 0, maximum: 1000000000, example: 1990}
+        safety_stock: {type: integer, format: int64, minimum: 0, maximum: 1000000, example: 8}
+    SKU:
+      allOf:
+        - $ref: '#/components/schemas/SKUSettings'
+        - type: object
+          properties:
+            id: {type: integer, format: int64}
+            product_id: {type: integer, format: int64}
+            code: {type: string}
+            stock: {type: integer, format: int64}
+            enabled: {type: boolean}
+    OrderStatus:
+      type: string
+      enum: [pending, shipped, cancelled]
+    Order:
+      type: object
+      properties:
+        id: {type: integer, format: int64}
+        customer: {type: string}
+        status: {$ref: '#/components/schemas/OrderStatus'}
+        created_at: {type: string, format: date-time}
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              sku_id: {type: integer, format: int64}
+              quantity: {type: integer, format: int64}
+              unit_price_cents: {type: integer, format: int64}

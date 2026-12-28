@@ -1,0 +1,437 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TradePilot 商流智台</title>
+  <link rel="stylesheet" href="/assets/dashboard.css">
+  <script src="/assets/dashboard.js" type="module"></script>
+</head>
+<body>
+
+  <main class="sign-in" id="login-view">
+    <section class="auth-main">
+      <a class="wordmark" href="/" aria-label="TradePilot 首页"><span class="brand-mark">T</span> TradePilot</a>
+      <section class="auth-box" id="login-panel">
+        <div class="auth-title"><h1>登录工作台</h1><p>订单、库存与店铺成员</p></div>
+        <form id="login-form">
+          <label>邮箱<input name="email" type="email" autocomplete="username" placeholder="you@example.com" maxlength="254" required></label>
+          <div class="password-field">
+            <label for="login-password">密码</label>
+            <input name="password" id="login-password" type="password" autocomplete="current-password" maxlength="72" required>
+            <button type="button" class="password-toggle" data-password="login-password" aria-controls="login-password">显示</button>
+          </div>
+          <p class="feedback auth-feedback" id="login-message" role="alert" hidden></p>
+          <button class="primary" type="submit">登录</button>
+        </form>
+        <div class="auth-footer"><span>首次使用？</span><a href="/register" data-auth-view="register">注册店铺</a></div>
+      </section>
+
+      <section class="auth-box" id="register-panel" hidden>
+        <div class="auth-title"><h1>注册店铺</h1><p>你将成为这家店铺的管理员</p></div>
+        <form id="register-form">
+          <label>店铺名称<input name="shop_name" placeholder="例如 山野咖啡" maxlength="100" required></label>
+          <label>管理员邮箱<input name="email" type="email" autocomplete="username" maxlength="254" required></label>
+          <div class="password-field">
+            <label for="register-password">密码</label>
+            <input name="password" id="register-password" type="password" autocomplete="new-password" pattern=".{6,18}" title="密码需为 6–18 个字符" aria-describedby="register-password-hint" required>
+            <button type="button" class="password-toggle" data-password="register-password" aria-controls="register-password">显示</button>
+          </div>
+          <p class="field-help" id="register-password-hint">6–18 个字符</p>
+          <p class="feedback auth-feedback" id="register-message" role="alert" hidden></p>
+          <button class="primary" type="submit">创建店铺</button>
+        </form>
+        <div class="auth-footer"><a href="/" data-auth-view="login">返回登录</a></div>
+      </section>
+
+      <section class="auth-box" id="invite-panel" hidden>
+        <div class="auth-title"><h1>接受员工邀请</h1><p id="invite-shop"></p></div>
+        <form id="accept-invite-form" hidden>
+          <label>受邀邮箱<input name="email" type="email" autocomplete="username" readonly></label>
+          <label>姓名<input name="name" autocomplete="name" maxlength="80" required></label>
+          <div class="password-field">
+            <label for="invite-password">设置密码</label>
+            <input name="password" id="invite-password" type="password" autocomplete="new-password" pattern=".{6,18}" title="密码需为 6–18 个字符" aria-describedby="invite-password-hint" required>
+            <button type="button" class="password-toggle" data-password="invite-password" aria-controls="invite-password">显示</button>
+          </div>
+          <p class="field-help" id="invite-password-hint">6–18 个字符</p>
+          <button class="primary" type="submit">加入店铺</button>
+        </form>
+        <p class="feedback auth-feedback" id="invite-message" aria-live="polite" hidden></p>
+        <div class="auth-footer"><a href="/" data-auth-view="login">返回登录</a></div>
+      </section>
+    </section>
+
+    <div class="auth-visual" aria-hidden="true"></div>
+  </main>
+
+  <div class="workspace" id="workspace" hidden>
+    <aside class="sidebar">
+      <div class="wordmark"><span class="brand-mark">T</span> TradePilot</div>
+      <nav aria-label="工作台" id="merchant-nav">
+        <button type="button" data-view="inventory" aria-current="page">商品与库存</button>
+        <button type="button" data-view="stock-adjustments" id="stock-nav" hidden>库存调整</button>
+        <button type="button" data-view="orders">订单管理</button>
+        <button type="button" data-view="imports">批量导单</button>
+        <button type="button" data-view="purchases" id="purchase-nav" hidden>采购补货</button>
+        <button type="button" data-view="notifications">发货通知</button>
+        <button type="button" id="team-nav" data-view="team" hidden>员工管理</button>
+        <button type="button" id="shop-profile-nav" data-view="shop-profile" hidden>店铺设置</button>
+      </nav>
+      <nav aria-label="平台管理" id="platform-nav" hidden>
+        <button type="button" data-view="platform-shops">店铺管理</button>
+        <button type="button" data-view="platform-accounts">账号管理</button>
+        <button type="button" data-view="platform-audit">操作日志</button>
+      </nav>
+      <a href="/docs" target="_blank" rel="noopener">API 文档 ↗</a>
+    </aside>
+
+    <main class="content">
+      <header class="topbar">
+        <div><span id="merchant-name"></span><span class="role" id="role-name"></span></div>
+        <div class="account-controls"><span id="signed-in-email"></span><button id="logout" class="secondary" type="button">退出登录</button></div>
+      </header>
+      <p id="workspace-message" class="feedback global-feedback" role="status" hidden></p>
+
+      <section id="inventory" class="view">
+        <header class="section-head">
+          <h1>商品与库存</h1>
+          <div class="actions">
+            <button class="secondary" data-refresh type="button">刷新</button>
+            <button class="primary" id="open-catalog" type="button" hidden>新增商品</button>
+          </div>
+        </header>
+        <form id="catalog-search" class="table-tools" role="search">
+          <input name="query" type="search" placeholder="搜索商品名称或编码" aria-label="搜索商品" maxlength="120">
+          <select name="status" aria-label="商品状态">
+            <option value="">全部状态</option><option value="active">启用</option><option value="inactive">停用</option>
+          </select>
+          <button class="secondary" type="submit">搜索</button>
+        </form>
+        <div class="panel table-panel">
+          <div class="scroll">
+            <table>
+              <thead><tr><th>商品名称</th><th>商品编码</th><th>单价</th><th>可用库存</th><th>安全库存</th><th>状态</th><th>操作</th></tr></thead>
+              <tbody id="sku-table"></tbody>
+            </table>
+          </div>
+          <div class="details" id="movement-details" hidden></div>
+          <div class="pagination" id="catalog-pages" hidden>
+            <button class="secondary" id="catalog-previous" type="button">上一页</button>
+            <button class="secondary" id="catalog-next" type="button">下一页</button>
+          </div>
+        </div>
+
+      </section>
+
+      <section id="stock-adjustments" class="view" hidden>
+        <header class="section-head">
+          <h1>库存调整</h1>
+          <button class="secondary" data-refresh type="button">刷新</button>
+        </header>
+        <div class="stock-layout">
+          <div class="panel table-panel stock-overview">
+            <div class="scroll">
+              <table>
+                <thead><tr><th>商品名称</th><th>商品编码</th><th>可用库存</th><th>操作</th></tr></thead>
+                <tbody id="stock-table"></tbody>
+              </table>
+            </div>
+          </div>
+          <form id="stock-form" class="panel form-panel">
+            <h2>录入调整</h2>
+            <label>商品编码<select name="sku" required></select></label>
+            <p class="stock-balance" hidden>当前可用库存 <strong id="stock-on-hand"></strong></p>
+            <label>调整数量<input name="delta" type="number" min="-1000000" max="1000000" placeholder="例如 5 或 −3" aria-describedby="stock-delta-help" required></label>
+            <p class="field-help stock-help" id="stock-delta-help">正数增加库存，负数减少库存。</p>
+            <label>调整原因<input name="reason" placeholder="例如 盘点修正" maxlength="120" required></label>
+            <button class="primary" type="submit">保存调整</button>
+          </form>
+        </div>
+      </section>
+
+      <section id="orders" class="view" hidden>
+        <header class="section-head">
+          <div><h1>订单管理</h1><p>录单时扣减库存。待发货的订单可以发货或取消。</p></div>
+          <button class="secondary" data-refresh type="button">刷新</button>
+        </header>
+        <form id="order-form" class="panel form-panel order-form">
+          <h2>手工录单</h2>
+          <label>客户名称<input name="customer" placeholder="演示客户" maxlength="120" required></label>
+          <div id="order-items"></div>
+          <div class="actions">
+            <button class="secondary" id="add-item" type="button">添加商品</button>
+            <button class="primary" type="submit">提交订单</button>
+          </div>
+        </form>
+        <div class="panel table-panel">
+          <div class="scroll">
+            <table>
+              <thead><tr><th>订单号</th><th>客户</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead>
+              <tbody id="order-table"></tbody>
+            </table>
+          </div>
+          <div class="details" id="order-details" hidden></div>
+          <div class="pagination" id="order-pages" hidden>
+            <button class="secondary" type="button" data-page="orders" data-direction="latest">回到最新</button>
+            <button class="secondary" type="button" data-page="orders" data-direction="older">下一页</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="imports" class="view" hidden>
+        <header class="section-head">
+          <div><h1>批量导单</h1><p>上传渠道订单 CSV，后台按外部订单号归并和处理。</p></div>
+          <button class="secondary" data-refresh type="button">刷新</button>
+        </header>
+        <form id="import-form" class="panel form-panel order-form">
+          <div class="section-head"><h2>上传订单</h2><a download href="/assets/orders-template.csv">下载 CSV 示例</a></div>
+          <label>来源渠道<input name="source" value="线下订单" maxlength="80" required></label>
+          <label>CSV 文件<input name="file" type="file" accept=".csv,text/csv" required></label>
+          <p class="field-help">把示例里的商品编码改成你店内的编码。一个文件最多 1000 行商品明细。</p>
+          <button class="primary" type="submit">开始导入</button>
+        </form>
+        <div class="panel table-panel">
+          <div class="scroll">
+            <table>
+              <thead><tr><th>批次</th><th>渠道</th><th>已处理</th><th>成功</th><th>失败</th><th>创建时间</th><th>操作</th></tr></thead>
+              <tbody id="import-table"></tbody>
+            </table>
+          </div>
+          <div class="pagination" id="import-pages" hidden>
+            <button class="secondary" type="button" data-page="imports" data-direction="latest">回到最新</button>
+            <button class="secondary" type="button" data-page="imports" data-direction="older">下一页</button>
+          </div>
+        </div>
+        <div class="panel details" id="import-details" hidden>
+          <div class="section-head">
+            <div><h2 id="import-detail-title"></h2><p id="import-progress"></p></div>
+            <button type="button" class="secondary" id="retry-import">重试失败订单</button>
+          </div>
+          <div class="scroll">
+            <table>
+              <thead><tr><th>外部订单号</th><th>处理结果</th><th>系统订单号</th><th>失败原因</th></tr></thead>
+              <tbody id="import-result-table"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section id="purchases" class="view" hidden>
+        <header class="section-head">
+          <div><h1>采购补货</h1><p>采购单按每次实收到货入库，并记录各商品的未收数量。</p></div>
+          <button class="secondary" data-refresh type="button">刷新</button>
+        </header>
+        <form id="purchase-form" class="panel form-panel order-form">
+          <h2>创建采购单</h2>
+          <label>供应商<input name="supplier" placeholder="供应商名称" maxlength="120" required></label>
+          <div id="purchase-items"></div>
+          <div class="actions">
+            <button class="secondary" id="add-purchase-item" type="button">添加采购商品</button>
+            <button class="primary" type="submit">创建采购单</button>
+          </div>
+        </form>
+        <div class="panel table-panel">
+          <div class="scroll">
+            <table>
+              <thead><tr><th>采购单</th><th>供应商</th><th>状态</th><th>实收 / 应收</th><th>创建时间</th><th>操作</th></tr></thead>
+              <tbody id="purchase-table"></tbody>
+            </table>
+          </div>
+          <div class="pagination" id="purchase-pages" hidden>
+            <button class="secondary" type="button" data-page="purchases" data-direction="latest">回到最新</button>
+            <button class="secondary" type="button" data-page="purchases" data-direction="older">下一页</button>
+          </div>
+        </div>
+        <form id="receipt-form" class="panel form-panel" hidden>
+          <h2 id="purchase-detail-title"></h2>
+          <div class="scroll">
+            <table>
+              <thead><tr><th>商品编码</th><th>应收</th><th>已收</th><th>未收</th><th>本次收货</th></tr></thead>
+              <tbody id="receipt-items"></tbody>
+            </table>
+          </div>
+          <button class="primary" type="submit">确认收货</button>
+        </form>
+      </section>
+
+      <section id="notifications" class="view" hidden>
+        <header class="section-head">
+          <div><h1>发货通知</h1><p>订单发货后由后台任务生成通知，稍后可刷新查看。</p></div>
+          <button class="secondary" data-refresh type="button">刷新</button>
+        </header>
+        <div class="panel table-panel">
+          <div class="scroll">
+            <table>
+              <thead><tr><th>订单号</th><th>通知</th><th>生成时间</th></tr></thead>
+              <tbody id="notification-table"></tbody>
+            </table>
+          </div>
+          <div class="pagination" id="notification-pages" hidden>
+            <button class="secondary" type="button" data-page="notifications" data-direction="latest">回到最新</button>
+            <button class="secondary" type="button" data-page="notifications" data-direction="older">下一页</button>
+          </div>
+        </div>
+        <div class="panel details">
+          <h2>发货超时提醒</h2>
+          <div class="scroll">
+            <table>
+              <thead><tr><th>订单号</th><th>当前状态</th><th>录单时间</th><th>提醒时间</th></tr></thead>
+              <tbody id="reminder-table"></tbody>
+            </table>
+          </div>
+          <div class="pagination" id="reminder-pages" hidden>
+            <button class="secondary" type="button" data-page="reminders" data-direction="latest">回到最新</button>
+            <button class="secondary" type="button" data-page="reminders" data-direction="older">下一页</button>
+          </div>
+        </div>
+      </section>
+      <section id="team" class="view" hidden>
+        <header class="section-head"><h1>员工管理</h1><button type="button" class="primary" id="open-invitation">邀请员工</button></header>
+        <form id="team-search" class="table-tools" role="search">
+          <input name="query" type="search" placeholder="搜索姓名或邮箱" aria-label="搜索店铺员工">
+          <button class="secondary" type="submit">搜索</button>
+        </form>
+        <div class="panel table-panel">
+          <div class="scroll"><table><thead><tr><th>姓名</th><th>邮箱</th><th>角色</th><th>状态</th><th>操作</th></tr></thead><tbody id="team-table"></tbody></table></div>
+          <div class="pagination" id="team-pages" hidden>
+            <button class="secondary" type="button" data-page="team" data-direction="latest">回到最新</button>
+            <button class="secondary" type="button" data-page="team" data-direction="older">下一页</button>
+          </div>
+        </div>
+        <details class="panel audit-panel">
+          <summary>操作日志</summary>
+          <div class="scroll"><table><thead><tr><th>时间</th><th>操作人</th><th>操作</th><th>对象</th></tr></thead><tbody id="team-audit-table"></tbody></table></div>
+        </details>
+      </section>
+
+      <section id="shop-profile" class="view" hidden>
+        <header class="section-head"><h1>店铺设置</h1></header>
+        <form id="shop-profile-form" class="panel form-panel order-form">
+          <h2>基本信息</h2>
+          <fieldset class="profile-fields" aria-label="店铺基本信息" disabled>
+            <label>店铺名称<input name="name" maxlength="100" required></label>
+            <label><span>联系电话 <span class="field-optional">选填</span></span><input name="contact_phone" type="tel" maxlength="40"></label>
+            <label><span>店铺地址 <span class="field-optional">选填</span></span><textarea name="address" rows="3" maxlength="240"></textarea></label>
+            <button type="submit" class="primary">保存店铺信息</button>
+          </fieldset>
+        </form>
+      </section>
+
+      <section id="platform-shops" class="view" hidden>
+        <header class="section-head"><h1>店铺管理</h1><button class="secondary" data-refresh type="button">刷新</button></header>
+        <form id="shop-search" class="table-tools" role="search">
+          <input name="query" type="search" placeholder="搜索店铺" aria-label="搜索店铺">
+          <button class="secondary" type="submit">搜索</button>
+        </form>
+        <div class="panel table-panel">
+          <div class="scroll"><table><thead><tr><th>店铺</th><th>状态</th><th>账号数</th><th>操作</th></tr></thead><tbody id="platform-shop-table"></tbody></table></div>
+          <div class="pagination" id="platform-shop-pages" hidden>
+            <button class="secondary" type="button" data-page="platform-shops" data-direction="latest">回到最新</button>
+            <button class="secondary" type="button" data-page="platform-shops" data-direction="older">下一页</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="platform-accounts" class="view" hidden>
+        <header class="section-head"><h1>账号管理</h1><button class="secondary" data-refresh type="button">刷新</button></header>
+        <form id="account-search" class="table-tools" role="search">
+          <input name="query" type="search" placeholder="搜索姓名或邮箱" aria-label="搜索平台账号">
+          <button class="secondary" type="submit">搜索</button>
+          <button class="secondary" type="button" id="clear-shop-filter" hidden></button>
+        </form>
+        <div class="panel table-panel">
+          <div class="scroll"><table><thead><tr><th>姓名</th><th>邮箱</th><th>店铺</th><th>角色</th><th>状态</th><th>操作</th></tr></thead><tbody id="platform-account-table"></tbody></table></div>
+          <div class="pagination" id="platform-account-pages" hidden>
+            <button class="secondary" type="button" data-page="platform-accounts" data-direction="latest">回到最新</button>
+            <button class="secondary" type="button" data-page="platform-accounts" data-direction="older">下一页</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="platform-audit" class="view" hidden>
+        <header class="section-head"><h1>操作日志</h1><button class="secondary" data-refresh type="button">刷新</button></header>
+        <div class="panel table-panel">
+          <div class="scroll"><table><thead><tr><th>时间</th><th>操作人</th><th>店铺</th><th>操作</th><th>对象</th></tr></thead><tbody id="platform-audit-table"></tbody></table></div>
+          <div class="pagination" id="platform-audit-pages" hidden>
+            <button class="secondary" type="button" data-page="platform-audit" data-direction="latest">回到最新</button>
+            <button class="secondary" type="button" data-page="platform-audit" data-direction="older">下一页</button>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="catalog-dialog" aria-labelledby="catalog-dialog-title">
+    <div class="dialog-head">
+      <h2 id="catalog-dialog-title">新增商品</h2>
+      <button type="button" class="plain-button" data-close-dialog aria-label="关闭新增商品">×</button>
+    </div>
+    <form id="catalog-form">
+      <label id="catalog-mode-label" hidden>建档方式
+        <select name="mode"><option value="new">创建新商品</option><option value="existing">给已有商品添加编码</option></select>
+      </label>
+      <label id="catalog-name-label">商品名称<input name="name" placeholder="例如 挂耳咖啡" maxlength="120" required></label>
+      <label id="catalog-existing-label" hidden>所属商品<select name="product_id" disabled></select></label>
+      <label>商品编码<input name="code" placeholder="例如 COFFEE-01" maxlength="80" required></label>
+      <p class="field-help" id="catalog-code-note" hidden>已有业务记录的商品编码不可修改。</p>
+      <label>单价（元）<input name="price" type="number" min="0" step="0.01" max="10000000" placeholder="0.00" required></label>
+      <div class="field-row">
+        <label id="catalog-initial-label">初始库存<input name="initial_stock" type="number" min="0" max="1000000" value="0" required></label>
+        <label>安全库存<input name="safety_stock" type="number" min="0" max="1000000" value="0" required></label>
+      </div>
+      <p class="feedback" id="catalog-error" role="alert" hidden></p>
+      <div class="dialog-actions catalog-actions">
+        <button type="button" class="secondary" data-close-dialog>取消</button>
+        <button type="submit" class="primary" id="save-catalog">创建商品</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="invite-dialog" aria-labelledby="invite-dialog-title">
+    <div class="dialog-head"><h2 id="invite-dialog-title">邀请员工</h2><button type="button" class="plain-button" data-close-dialog aria-label="关闭邀请">×</button></div>
+    <form id="invite-employee-form">
+      <label>员工姓名<input name="name" autocomplete="off" required maxlength="80"></label>
+      <label>员工邮箱<input name="email" type="email" autocomplete="off" required maxlength="254"></label>
+      <p class="feedback" id="create-invite-message" role="alert" hidden></p>
+      <button type="submit" class="primary">生成邀请链接</button>
+    </form>
+    <div id="invite-link-result" hidden>
+      <label>邀请链接<input type="url" id="invite-link" readonly></label>
+      <p class="field-help" id="invite-expiry"></p>
+      <button type="button" id="copy-invite" class="primary">复制链接</button>
+    </div>
+  </dialog>
+
+  <dialog id="employee-name-dialog" aria-labelledby="employee-name-title">
+    <div class="dialog-head"><h2 id="employee-name-title">修改员工姓名</h2><button type="button" class="plain-button" data-close-dialog aria-label="关闭姓名编辑">×</button></div>
+    <form id="employee-name-form">
+      <p id="employee-name-email" class="field-help"></p>
+      <label>员工姓名<input name="name" maxlength="80" required></label>
+      <p class="feedback" id="employee-name-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" class="secondary" data-close-dialog>取消</button>
+        <button type="submit" class="primary">保存姓名</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="status-dialog" aria-labelledby="status-title">
+    <div class="dialog-head"><h2 id="status-title"></h2><button type="button" class="plain-button" data-close-dialog aria-label="关闭确认">×</button></div>
+    <p id="status-description"></p>
+    <p class="feedback" id="status-error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button type="button" class="secondary" data-close-dialog>取消</button>
+      <button type="button" class="primary" id="confirm-status">确认</button>
+    </div>
+  </dialog>
+
+  <template id="order-item-template">
+    <div class="order-item">
+      <label>商品编码<select name="sku" required></select></label>
+      <label>数量<input name="quantity" type="number" min="1" max="1000000" value="1" required></label>
+      <button class="secondary" type="button" data-remove-item>移除</button>
+    </div>
+  </template>
+</body>
+</html>
