@@ -1,4 +1,7 @@
 .env
+/config.yaml
+/config.*.yaml
+!/config.example.yaml
 /bin/
 *.exe
 /data/

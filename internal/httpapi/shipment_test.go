@@ -27,10 +27,14 @@ func TestDashboardAssets(t *testing.T) {
 		"/":                     "登录工作台",
 		"/assets/dashboard.css": ".workspace",
 		"/assets/dashboard.js":  "startSession",
+		"/assets/table-view.js": "CursorTable",
 	} {
 		response := httptest.NewRecorder()
 		router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
 		expectStatus(t, response, http.StatusOK)
+		if response.Header().Get("Cache-Control") != "no-cache" {
+			t.Errorf("%s should require revalidation", path)
+		}
 		if !strings.Contains(response.Body.String(), signature) {
 			t.Errorf("%s did not contain %q", path, signature)
 		}

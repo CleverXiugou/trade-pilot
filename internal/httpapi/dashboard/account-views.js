@@ -1,4 +1,4 @@
-export const mountAccountViews = function({ api, pages, renderPage, escapeHTML, tell, feedback, run, showView, refresh, session }) {
+export const mountAccountViews = function({ api, readCursorRows, resetPage, renderPage, compactActions, escapeHTML, tell, feedback, run, showView, refresh, session }) {
   const $ = selector => document.querySelector(selector);
   const $$ = selector => [...document.querySelectorAll(selector)];
   const date = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium' });
@@ -39,11 +39,11 @@ export const mountAccountViews = function({ api, pages, renderPage, escapeHTML, 
   }
 
   async function load(view) {
-    const params = new URLSearchParams({ before_id: pages[view].before });
+    const params = new URLSearchParams();
     if (searches[view]) params.set('q', $(searches[view]).elements.query.value.trim());
     if (view === 'platform-accounts' && shopFilter) params.set('tenant_id', shopFilter.id);
-    const rows = await api(`${paths[view]}?${params}`);
-    return view === 'team' ? { rows, audit: await api('/team/audit') } : { rows };
+    const rows = await readCursorRows(view, paths[view], Object.fromEntries(params));
+    return view === 'team' ? { rows, audit: await readCursorRows('team-audit', '/team/audit') } : { rows };
   }
 
   const empty = (columns, message) => `<tr><td colspan="${columns}" class="empty">${message}</td></tr>`;
@@ -52,18 +52,18 @@ export const mountAccountViews = function({ api, pages, renderPage, escapeHTML, 
     data-status-label="${escapeHTML(label)}" data-status-enabled="${!enabled}">${enabled ? '停用' : '启用'}</button>`;
 
   function renderShops(rows) {
-    $('#platform-shop-table').innerHTML = rows.map(shop => `<tr><td><strong>${escapeHTML(shop.name)}</strong></td>
+    $('#platform-shop-table').innerHTML = renderPage('platform-shops', rows).map(shop => `<tr><td><strong>${escapeHTML(shop.name)}</strong></td>
       <td>${state(shop.enabled)}</td><td>${shop.accounts}</td><td><div class="actions">
       <button class="secondary" type="button" data-shop-id="${shop.id}" data-shop-name="${escapeHTML(shop.name)}">查看账号</button>
       ${toggle('/platform/shops', shop.id, shop.name, shop.enabled)}</div></td></tr>`
     ).join('') || empty(4, '未找到店铺。');
-    renderPage('platform-shops', rows, 'platform-shop');
+    compactActions($('#platform-shop-table'));
   }
 
   function renderAccounts(rows, team) {
     const path = team ? '/team/accounts' : '/platform/accounts';
     const table = team ? '#team-table' : '#platform-account-table';
-    $(table).innerHTML = rows.map(account => {
+    $(table).innerHTML = renderPage(team ? 'team' : 'platform-accounts', rows).map(account => {
       const label = account.name ? `${account.name}（${account.email}）` : account.email;
       let actions = toggle(path, account.id, label, account.enabled);
       if (team) {
@@ -83,16 +83,15 @@ export const mountAccountViews = function({ api, pages, renderPage, escapeHTML, 
         <td>${account.role === 'admin' ? '店铺管理员' : '员工'}</td><td>${state(account.enabled)}</td>
         <td><div class="actions">${actions}</div></td></tr>`;
     }).join('') || empty(team ? 5 : 6, '未找到账号。');
-    renderPage(team ? 'team' : 'platform-accounts', rows, team ? 'team' : 'platform-account');
+    compactActions($(table));
   }
 
   function renderAudit(rows, team) {
-    $(team ? '#team-audit-table' : '#platform-audit-table').innerHTML = rows.map(event => `<tr>
+    $(team ? '#team-audit-table' : '#platform-audit-table').innerHTML = renderPage(team ? 'team-audit' : 'platform-audit', rows).map(event => `<tr>
       <td>${date.format(new Date(event.created_at))}</td><td>${escapeHTML(event.actor || '系统')}</td>
       ${team ? '' : `<td>${escapeHTML(event.shop || '—')}</td>`}
       <td>${escapeHTML(labels[event.action] || event.action)}</td><td>${escapeHTML(event.target)}</td></tr>`
     ).join('') || empty(team ? 4 : 5, '暂无操作记录。');
-    if (!team) renderPage('platform-audit', rows, 'platform-audit');
   }
 
   function render(view, { rows, audit }) {
@@ -107,7 +106,7 @@ export const mountAccountViews = function({ api, pages, renderPage, escapeHTML, 
   for (const [view, selector] of Object.entries(searches)) {
     $(selector).addEventListener('submit', event => {
       event.preventDefault();
-      pages[view].before = 0;
+      resetPage(view);
       run(event.submitter, refresh);
     });
   }
@@ -119,14 +118,14 @@ export const mountAccountViews = function({ api, pages, renderPage, escapeHTML, 
     const resetFilter = $('#clear-shop-filter');
     resetFilter.textContent = `${shopFilter.name} ×`;
     resetFilter.hidden = false;
-    pages['platform-accounts'].before = 0;
+    resetPage('platform-accounts');
     $('#account-search').reset();
     showView('platform-accounts');
   });
   $('#clear-shop-filter').addEventListener('click', event => {
     shopFilter = null;
     event.currentTarget.hidden = true;
-    pages['platform-accounts'].before = 0;
+    resetPage('platform-accounts');
     run(null, refresh);
   });
 

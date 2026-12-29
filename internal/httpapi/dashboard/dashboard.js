@@ -1,4 +1,5 @@
 import { mountAccountViews } from './account-views.js';
+import { CursorTable, mountPager, compactActions } from './table-view.js';
 
 (function () {
   'use strict';
@@ -75,20 +76,124 @@ import { mountAccountViews } from './account-views.js';
   let selectedPurchase = null;
   let catalogRows = [];
   let editingCatalogItem = null;
-  const catalogPage = { after: 0, next: 0, previous: [] };
   let importTimer;
   let inviteToken = '';
-  const pages = {
-    orders: { before: 0, last: 0 },
-    imports: { before: 0, last: 0 },
-    purchases: { before: 0, last: 0 },
-    notifications: { before: 0, last: 0 },
-    reminders: { before: 0, last: 0 },
-    team: { before: 0, last: 0 },
-    'platform-shops': { before: 0, last: 0 },
-    'platform-accounts': { before: 0, last: 0 },
-    'platform-audit': { before: 0, last: 0 }
+  const pageFooters = {
+    inventory: 'catalog-pages', orders: 'order-pages', imports: 'import-pages',
+    purchases: 'purchase-pages', notifications: 'notification-pages', reminders: 'reminder-pages',
+    movements: 'movement-pages', team: 'team-pages', 'team-audit': 'team-audit-pages',
+    'platform-shops': 'platform-shop-pages', 'platform-accounts': 'platform-account-pages',
+    'platform-audit': 'platform-audit-pages'
   };
+  const pages = Object.fromEntries(Object.keys(pageFooters).map(kind => [kind, new CursorTable()]));
+  const pagerUpdates = {};
+  const selections = { inventory: new Set(), orders: new Set() };
+  let orderRows = [];
+  let stockBatchDraft = null;
+  let toastTimer;
+  let notificationKind = 'notification';
+  let batchStockRows = [];
+  let batchNotifyIDs = [];
+
+  function resetPage(kind) {
+    pages[kind].reset();
+    if (selections[kind]) clearSelection(kind);
+    pagerUpdates[kind]?.();
+  }
+
+  function renderPage(kind, rows, options) {
+    const visible = pages[kind].display(rows, options);
+    pagerUpdates[kind]?.();
+    return visible;
+  }
+
+  async function navigatePage(kind, direction, size) {
+    const page = pages[kind];
+    if (page.busy || !session) return;
+    const snapshot = page.snapshot();
+    if (!page.move(direction, size)) return;
+    if (selections[kind]) clearSelection(kind);
+    const owner = session;
+    const view = activeView;
+    try {
+      await refreshView();
+      if (owner === session && activeView === view) {
+        const scroll = document.getElementById(pageFooters[kind]).closest('.table-panel')?.querySelector('.scroll');
+        if (scroll) scroll.scrollTop = 0;
+      }
+    } catch (error) {
+      if (owner === session && activeView === view) {
+        page.restore(snapshot);
+        pagerUpdates[kind]?.();
+        tell(error.message, true);
+      }
+    }
+  }
+
+  async function readCursorRows(kind, path, query = {}, id = row => row.id) {
+    const owner = session;
+    const page = pages[kind];
+    const params = new URLSearchParams({ ...query, before_id: page.before });
+    const rows = await api(`${path}?${params}`);
+    // A 50-row response has no total; probe one cursor only when displaying all 50.
+    if (page.size === 50 && rows.length === 50 && owner === session) {
+      params.set('before_id', id(rows.at(-1)));
+      const next = await api(`${path}?${params}`);
+      if (next.length) return [...rows, next[0]];
+    }
+    return rows;
+  }
+
+  function selectionCheckbox(kind, id, enabled = true) {
+    return `<td class="select-col"><input type="checkbox" data-select-kind="${kind}" value="${id}" aria-label="${enabled ? '选择记录' : '仅已发货订单可补发通知'} ${id}" ${enabled ? '' : 'disabled'} ${selections[kind].has(id) && enabled ? 'checked' : ''}></td>`;
+  }
+
+  function syncSelection(kind) {
+    const table = $(kind === 'inventory' ? '#sku-table' : '#order-table');
+    const checkboxes = $$('input[data-select-kind]', table).filter(input => !input.disabled);
+    const allowed = new Set(checkboxes.map(input => Number(input.value)));
+    const selected = selections[kind];
+    for (const id of selected) if (!allowed.has(id)) selected.delete(id);
+    for (const input of checkboxes) input.checked = selected.has(Number(input.value));
+    const all = $(`#${kind}-select-all`);
+    all.disabled = !checkboxes.length;
+    all.checked = checkboxes.length > 0 && checkboxes.every(input => input.checked);
+    all.indeterminate = !all.checked && checkboxes.some(input => input.checked);
+    $(`#${kind}-selection`).hidden = selected.size === 0;
+    $(`#${kind}-selected-count`).textContent = `已选 ${selected.size} 项`;
+  }
+
+  function clearSelection(kind) {
+    selections[kind].clear();
+    syncSelection(kind);
+  }
+
+  for (const kind of Object.keys(selections)) {
+    const table = $(kind === 'inventory' ? '#sku-table' : '#order-table');
+    table.addEventListener('change', event => {
+      const input = event.target.closest('input[data-select-kind]');
+      if (!input || input.disabled) return;
+      const id = Number(input.value);
+      if (input.checked) selections[kind].add(id); else selections[kind].delete(id);
+      syncSelection(kind);
+    });
+    $(`#${kind}-select-all`).addEventListener('change', event => {
+      selections[kind].clear();
+      if (event.currentTarget.checked) {
+        for (const input of $$('input[data-select-kind]', table)) if (!input.disabled) selections[kind].add(Number(input.value));
+      }
+      syncSelection(kind);
+    });
+  }
+  for (const button of $$('[data-clear-selection]')) button.addEventListener('click', () => clearSelection(button.dataset.clearSelection));
+
+  function showNotificationKind(kind) {
+    notificationKind = kind;
+    $('#notification-panel').hidden = kind !== 'notification';
+    $('#reminder-panel').hidden = kind !== 'reminder';
+    for (const button of $$('[data-notification-kind]')) button.setAttribute('aria-pressed', String(button.dataset.notificationKind === kind));
+  }
+  for (const button of $$('[data-notification-kind]')) button.addEventListener('click', () => showNotificationKind(button.dataset.notificationKind));
 
   function escapeHTML(value) {
     return String(value).replace(/[&<>"']/g, character => ({
@@ -103,7 +208,10 @@ import { mountAccountViews } from './account-views.js';
   }
 
   function tell(message, error) {
-    feedback($('#workspace-message'), message, error);
+    clearTimeout(toastTimer);
+    const toast = $('#workspace-message');
+    feedback(toast, message, error);
+    if (message) toastTimer = setTimeout(() => feedback(toast, ''), error ? 8500 : 4200);
   }
 
   function showAuth(view) {
@@ -152,7 +260,8 @@ import { mountAccountViews } from './account-views.js';
     accountViews.reset();
     if (catalogDialog.open) catalogDialog.close();
     if (stockDialog.open) stockDialog.close();
-    for (const dialog of $$('.operation-dialog[open]')) dialog.close();
+    for (const dialog of $$('dialog[open]')) dialog.close();
+    tell('');
     showAuth('login');
     loginForm.elements.password.value = '';
     loginForm.elements.password.focus();
@@ -176,14 +285,13 @@ import { mountAccountViews } from './account-views.js';
     syncOrderFilters();
     catalogRows = [];
     editingCatalogItem = null;
-    catalogPage.after = 0;
-    catalogPage.next = 0;
-    catalogPage.previous.length = 0;
     accountViews.reset();
-    for (const page of Object.values(pages)) {
-      page.before = 0;
-      page.last = 0;
-    }
+    for (const kind of Object.keys(pages)) { pages[kind].size = 10; resetPage(kind); }
+    showNotificationKind('notification');
+    orderRows = [];
+    stockBatchDraft = null;
+    batchStockRows = [];
+    batchNotifyIDs = [];
     for (const form of $$('#workspace form')) form.reset();
     renderImportUploads();
     $('#shop-profile-form fieldset').disabled = true;
@@ -202,7 +310,7 @@ import { mountAccountViews } from './account-views.js';
     $('#purchase-table').replaceChildren();
     $('#import-details').hidden = true;
     $('#import-run').hidden = true;
-    $('#receipt-form').hidden = true;
+
     const platform = session.role === 'platform_admin';
     history.replaceState(null, '', platform ? '/platform' : '/app');
     $('#merchant-name').textContent = platform ? '平台控制台' : session.tenant_name;
@@ -211,6 +319,7 @@ import { mountAccountViews } from './account-views.js';
     $('#merchant-nav').hidden = platform;
     $('#platform-nav').hidden = !platform;
     $('#open-catalog').hidden = session.role !== 'admin';
+    $('#inventory-select-head').hidden = session.role !== 'admin';
     $('#system-nav').hidden = session.role !== 'admin';
     $('#purchase-nav').hidden = session.role !== 'admin';
     $('#team-nav').hidden = session.role !== 'admin';
@@ -322,6 +431,10 @@ import { mountAccountViews } from './account-views.js';
   }
 
   function showView(name, refresh = true) {
+    if (activeView !== name) {
+      for (const kind of Object.keys(selections)) clearSelection(kind);
+      for (const dialog of $$('.detail-drawer[open]')) dialog.close();
+    }
     activeView = name;
     const group = viewGroup(name);
     if (name === 'shop-profile') $('#shop-profile-form fieldset').disabled = true;
@@ -333,7 +446,6 @@ import { mountAccountViews } from './account-views.js';
       if (current) button.setAttribute('aria-current', 'page');
       else button.removeAttribute('aria-current');
     }
-    $('#order-details').hidden = true;
     if (refresh) loadView();
   }
 
@@ -354,16 +466,16 @@ import { mountAccountViews } from './account-views.js';
     button.addEventListener('click', () => {
       if (orderStatus === button.dataset.orderStatus) return;
       orderStatus = button.dataset.orderStatus;
-      pages.orders.before = 0;
-      $('#order-details').hidden = true;
-      syncOrderFilters();
+      resetPage('orders');
+        syncOrderFilters();
       loadView(button);
     });
   }
 
   $('#movement-sku').addEventListener('change', event => {
     selectedMovement = Number(event.currentTarget.value);
-    $('#movement-details').innerHTML = '<p class="empty" role="status">加载中…</p>';
+    resetPage('movements');
+    $('#movement-details').innerHTML = empty(3, '加载中…');
     loadView();
   });
 
@@ -404,6 +516,23 @@ import { mountAccountViews } from './account-views.js';
     return rows;
   }
 
+  async function orderItemCatalog(items, owner) {
+    // Catalog entries include the product name as well as the SKU code.
+    // Jump to the first unmatched SKU ID instead of downloading the entire catalog.
+    const pending = [...new Set(items.map(item => item.sku_id))].sort((a, b) => a - b);
+    const byID = new Map();
+    let offset = 0;
+    while (offset < pending.length && owner === session && activeView === 'orders') {
+      const page = await api(`/catalog/items?after_id=${pending[offset] - 1}`);
+      if (!page.items.length || owner !== session || activeView !== 'orders') break;
+      for (const item of page.items) byID.set(item.id, item);
+      const lastID = page.items.at(-1).id;
+      if (!page.next_after_id || lastID < pending[offset]) break;
+      while (offset < pending.length && pending[offset] <= lastID) offset++;
+    }
+    return byID;
+  }
+
   function loadView(button) {
     return run(button, refreshView, message => {
       if (session) tell(message, true);
@@ -411,6 +540,26 @@ import { mountAccountViews } from './account-views.js';
   }
 
   async function refreshView() {
+    const keys = activeView === 'notifications' ? ['notifications', 'reminders'] :
+      activeView === 'team' ? ['team', 'team-audit'] :
+      activeView === 'stock-movements' ? ['movements'] : [activeView];
+    for (const kind of Object.keys(pages)) {
+      pages[kind].busy = keys.includes(kind);
+      pagerUpdates[kind]?.();
+    }
+    const version = refreshVersion + 1;
+    try { await refreshViewData(); }
+    finally {
+      if (version === refreshVersion) {
+        for (const kind of keys) if (pages[kind]) {
+          pages[kind].busy = false;
+          pagerUpdates[kind]?.();
+        }
+      }
+    }
+  }
+
+  async function refreshViewData() {
     clearTimeout(importTimer);
     const view = activeView;
     const owner = session;
@@ -427,7 +576,7 @@ import { mountAccountViews } from './account-views.js';
       const query = new URLSearchParams({
         q: catalogSearch.elements.query.value.trim(),
         status: catalogSearch.elements.status.value,
-        after_id: catalogPage.after
+        after_id: pages.inventory.before
       });
       const data = await api(`/catalog/items?${query}`);
       if (relevant()) renderInventory(data);
@@ -445,8 +594,8 @@ import { mountAccountViews } from './account-views.js';
 
     if (view === 'notifications') {
       const [notifications, reminders] = await Promise.all([
-        api(`/notifications?before_id=${pages.notifications.before}`),
-        api(`/reminders?before_id=${pages.reminders.before}`)
+        readCursorRows('notifications', '/notifications'),
+        readCursorRows('reminders', '/reminders', {}, row => row.order_id)
       ]);
       if (relevant()) {
         renderNotifications(notifications);
@@ -459,7 +608,7 @@ import { mountAccountViews } from './account-views.js';
       let activeBatches = false;
       try {
         const [batches, detail] = await Promise.all([
-          api(`/imports?before_id=${pages.imports.before}`),
+          readCursorRows('imports', '/imports'),
           selectedImport ? api(`/imports/${selectedImport}`) : null
         ]);
         if (!relevant()) return;
@@ -480,30 +629,18 @@ import { mountAccountViews } from './account-views.js';
       return;
     }
     if (view === 'purchases') {
-      const [purchases, catalog] = await Promise.all([
-        api(`/purchases?before_id=${pages.purchases.before}`), entireCatalog('/skus', owner)
-      ]);
-      if (relevant()) {
-        skus = catalog;
-        updateSKUChoices();
-        renderPurchases(purchases);
-      }
+      const purchases = await readCursorRows('purchases', '/purchases');
+      if (relevant()) renderPurchases(purchases);
       return;
     }
     if (view === 'orders') {
-      const [orders, catalog] = await Promise.all([
-        api(`/orders?before_id=${pages.orders.before}&status=${orderStatus}`), entireCatalog('/skus', owner)
-      ]);
-      if (relevant()) {
-        skus = catalog;
-        renderOrders(orders);
-        updateSKUChoices();
-      }
+      const orders = await readCursorRows('orders', '/orders', { status: orderStatus });
+      if (relevant()) renderOrders(orders);
       return;
     }
 
     if (view === 'stock-movements') {
-      $('#movement-details').innerHTML = '<p class="empty" role="status">加载中…</p>';
+      $('#movement-details').innerHTML = empty(3, '加载中…');
       const [productRows, skuRows] = await Promise.all([
         entireCatalog('/products', owner), entireCatalog('/skus', owner)
       ]);
@@ -516,11 +653,12 @@ import { mountAccountViews } from './account-views.js';
       const item = skuRows.find(row => row.id === selectedMovement);
       const panel = $('#movement-details');
       if (!item) {
-        panel.innerHTML = `<p class="empty">${skuRows.length ? '请选择商品查看库存流水。' : '暂无商品。'}</p>`;
+        renderPage('movements', []);
+        panel.innerHTML = empty(3, skuRows.length ? '请选择商品查看库存流水。' : '暂无商品。');
         return;
       }
-      panel.innerHTML = '<p class="empty" role="status">加载中…</p>';
-      const movements = await api(`/skus/${item.id}/movements`);
+      panel.innerHTML = empty(3, '加载中…');
+      const movements = await readCursorRows('movements', `/skus/${item.id}/movements`);
       if (relevant()) renderMovements(item, movements);
     }
   }
@@ -545,11 +683,8 @@ import { mountAccountViews } from './account-views.js';
   }
 
   function renderInventory(page) {
-    catalogRows = page.items;
-    catalogPage.next = page.next_after_id || 0;
-    $('#catalog-pages').hidden = !catalogPage.previous.length && !catalogPage.next;
-    $('#catalog-previous').hidden = !catalogPage.previous.length;
-    $('#catalog-next').hidden = !catalogPage.next;
+    catalogRows = renderPage('inventory', page.items, { more: Boolean(page.next_after_id) });
+    const admin = session.role === 'admin';
 
     const searchable = catalogSearch.elements.query.value.trim() || catalogSearch.elements.status.value;
     $('#sku-table').innerHTML = catalogRows.map(item => {
@@ -558,17 +693,18 @@ import { mountAccountViews } from './account-views.js';
         <button class="secondary" type="button" data-catalog-action="edit" data-catalog-id="${item.id}">编辑</button>
         <button class="secondary" type="button" data-catalog-action="status" data-catalog-id="${item.id}">${item.enabled ? '停用' : '启用'}</button>
         ${item.unused ? `<button class="secondary danger-action" type="button" data-catalog-action="delete" data-catalog-id="${item.id}">删除</button>` : ''}` : '';
-      return `<tr><td><strong>${escapeHTML(item.name)}</strong></td><td>${escapeHTML(item.code)}</td>
+      return `<tr>${admin ? selectionCheckbox('inventory', item.id) : ''}<td><strong>${escapeHTML(item.name)}</strong></td><td>${escapeHTML(item.code)}</td>
         <td>${money.format(item.price_cents / 100)}</td>
         <td>${item.stock}${item.enabled && item.stock < item.safety_stock ? ' <span class="status low">低于安全库存</span>' : ''}</td>
         <td>${item.safety_stock}</td><td><span class="account-state${item.enabled ? ' is-active' : ''}">${item.enabled ? '启用' : '停用'}</span></td>
-        <td><div class="actions"><button class="secondary" type="button" data-movements="${item.id}">查看流水</button>${actions}</div></td></tr>`;
-    }).join('') || empty(7, searchable ? '未找到符合条件的商品。' : '暂无商品。');
+        <td><div class="actions">${actions}<button class="secondary" type="button" data-movements="${item.id}">查看流水</button></div></td></tr>`;
+    }).join('') || empty(admin ? 8 : 7, searchable ? '未找到符合条件的商品。' : '暂无商品。');
+    compactActions($('#sku-table'), 1);
+    syncSelection('inventory');
   }
 
   function searchCatalog(button) {
-    catalogPage.after = 0;
-    catalogPage.previous.length = 0;
+    resetPage('inventory');
     loadView(button);
   }
 
@@ -577,28 +713,15 @@ import { mountAccountViews } from './account-views.js';
     searchCatalog(event.submitter);
   });
   catalogSearch.elements.status.addEventListener('change', () => searchCatalog());
-  $('#catalog-next').addEventListener('click', event => {
-    if (!catalogPage.next) return;
-    catalogPage.previous.push(catalogPage.after);
-    catalogPage.after = catalogPage.next;
-    loadView(event.currentTarget);
-  });
-  $('#catalog-previous').addEventListener('click', event => {
-    if (!catalogPage.previous.length) return;
-    catalogPage.after = catalogPage.previous.pop();
-    loadView(event.currentTarget);
-  });
-
   function renderMovements(sku, movements) {
-    const rows = movements.map(item => {
+    const rows = renderPage('movements', movements).map(item => {
       const reason = { opening_stock: '期初入库', order_created: '下单扣减', order_cancelled: '取消回补',
         purchase_received: `采购收货 #${item.purchase_receipt_id}` }[item.reason] ||
         item.reason.replace(/^manual: /, '');
       const delta = item.delta > 0 ? `+${item.delta}` : item.delta;
       return `<tr><td class="${item.delta > 0 ? 'movement-positive' : 'movement-negative'}">${delta}</td><td>${escapeHTML(reason)}</td><td>${date.format(new Date(item.created_at))}</td></tr>`;
     }).join('');
-    $('#movement-details').innerHTML = `<div class="scroll"><table><thead><tr><th>库存变化</th><th>原因</th><th>时间</th></tr></thead>
-      <tbody>${rows || empty(3, '暂无库存流水。')}</tbody></table></div>`;
+    $('#movement-details').innerHTML = rows || empty(3, '暂无库存流水。');
   }
 
   function updateStockPreview(item) {
@@ -620,34 +743,26 @@ import { mountAccountViews } from './account-views.js';
     return delta;
   }
 
-  function renderPage(kind, result, prefix) {
-    const page = pages[kind];
-    page.last = result.at(-1)?.id || 0;
-    const controls = $(`#${prefix}-pages`);
-    controls.hidden = page.before === 0 && result.length < 50;
-    $('[data-direction="latest"]', controls).hidden = page.before === 0;
-    $('[data-direction="older"]', controls).hidden = result.length < 50;
-  }
-
   function renderOrders(orders) {
-    $('#order-table').innerHTML = orders.map(order => {
+    orderRows = renderPage('orders', orders);
+    $('#order-table').innerHTML = orderRows.map(order => {
       const actions = order.status === 'pending'
         ? `<button class="secondary" type="button" data-transition="ship" data-id="${order.id}">发货</button>
            <button class="secondary" type="button" data-transition="cancel" data-id="${order.id}">取消</button>`
         : '';
-      return `<tr><td>#${order.id}</td><td>${escapeHTML(order.customer)}</td>
+      return `<tr>${selectionCheckbox('orders', order.id, order.status === 'shipped')}<td>#${order.id}</td><td>${escapeHTML(order.customer)}</td>
         <td><span class="status ${escapeHTML(order.status)}">${escapeHTML(statuses[order.status])}</span></td>
         <td>${date.format(new Date(order.created_at))}</td>
         <td><div class="actions"><button class="secondary" type="button" data-order="${order.id}">明细</button>${actions}</div></td></tr>`;
-    }).join('') || empty(5, '本页暂无订单。');
-    renderPage('orders', orders, 'order');
+    }).join('') || empty(6, '暂无订单。');
+    compactActions($('#order-table'), 2);
+    syncSelection('orders');
   }
 
   function renderNotifications(notifications) {
-    $('#notification-table').innerHTML = notifications.map(item => `<tr><td>#${item.order_id}</td>
+    $('#notification-table').innerHTML = renderPage('notifications', notifications).map(item => `<tr><td>#${item.order_id}</td>
       <td>订单已发货</td><td>${date.format(new Date(item.created_at))}</td></tr>`
     ).join('') || empty(3, '本页暂无发货通知。发货后可以稍等片刻再刷新。');
-    renderPage('notifications', notifications, 'notification');
   }
 
   function addItem() {
@@ -690,8 +805,8 @@ import { mountAccountViews } from './account-views.js';
         try {
           const message = await submit(new FormData(form), form);
           if (owner === session) {
-            if (dialog?.open) dialog.close();
-            tell(message);
+            if (dialog?.open && !dialog.hasAttribute('data-keep-open')) dialog.close();
+            if (dialog?.open && dialog.hasAttribute('data-keep-open')) feedback(error, message); else tell(message);
             await refreshView();
           }
         } finally {
@@ -884,7 +999,7 @@ import { mountAccountViews } from './account-views.js';
       form.reset();
       itemRows.replaceChildren();
       addItem();
-      pages.orders.before = 0;
+      resetPage('orders');
       orderStatus = '';
       syncOrderFilters();
       showView('orders', false);
@@ -930,6 +1045,7 @@ import { mountAccountViews } from './account-views.js';
     const button = event.target.closest('[data-movements]');
     if (button) {
       selectedMovement = Number(button.dataset.movements);
+      resetPage('movements');
       showView('stock-movements');
     }
   });
@@ -941,17 +1057,19 @@ import { mountAccountViews } from './account-views.js';
     if (button.dataset.order) {
       run(button, async () => {
         const order = await api(`/orders/${button.dataset.order}`);
+        const catalog = await orderItemCatalog(order.items, owner);
         if (owner !== session || activeView !== 'orders') return;
         const panel = $('#order-details');
         const rows = order.items.map(item => {
-          const sku = skus.find(candidate => candidate.id === item.sku_id);
-          return `<tr><td>${escapeHTML(sku?.code || item.sku_id)}</td><td>${item.quantity}</td>
-            <td>${money.format(item.unit_price_cents / 100)}</td></tr>`;
+          const sku = catalog.get(item.sku_id);
+          return `<tr><td class="order-detail-product">${escapeHTML(sku?.name || '—')}</td>
+            <td class="order-detail-code">${escapeHTML(sku?.code || item.sku_id)}</td><td class="order-detail-number">${item.quantity}</td>
+            <td class="order-detail-number">${money.format(item.unit_price_cents / 100)}</td></tr>`;
         }).join('');
         panel.innerHTML = `<h2>订单 #${order.id} · 明细</h2>
-          <div class="scroll"><table><thead><tr><th>商品编码</th><th>数量</th><th>成交单价</th></tr></thead>
+          <div class="scroll"><table><thead><tr><th class="order-detail-product">商品名称</th><th class="order-detail-code">商品编码</th><th class="order-detail-number">数量</th><th class="order-detail-number">成交单价</th></tr></thead>
           <tbody>${rows}</tbody></table></div>`;
-        panel.hidden = false;
+        $('#order-detail-dialog').showModal();
       });
     } else if (button.dataset.transition) {
       run(button, async () => {
@@ -964,22 +1082,11 @@ import { mountAccountViews } from './account-views.js';
     }
   });
 
-  for (const button of $$('[data-page]')) {
-    button.addEventListener('click', () => {
-      const page = pages[button.dataset.page];
-      page.before = button.dataset.direction === 'latest' ? 0 : page.last;
-      loadView(button);
-    });
-  }
-
-
   function renderReminders(reminders) {
-    $('#reminder-table').innerHTML = reminders.map(item => `<tr><td>#${item.order_id}</td>
+    $('#reminder-table').innerHTML = renderPage('reminders', reminders, { id: row => row.order_id }).map(item => `<tr><td>#${item.order_id}</td>
       <td>${escapeHTML(statuses[item.order_status])}</td><td>${date.format(new Date(item.order_created_at))}</td>
       <td>${date.format(new Date(item.created_at))}</td></tr>`
     ).join('') || empty(4, '本页暂无发货超时提醒。');
-    const rows = reminders.map(item => ({ id: item.order_id }));
-    renderPage('reminders', rows, 'reminder');
   }
 
   function importPending(batch) {
@@ -1025,13 +1132,13 @@ import { mountAccountViews } from './account-views.js';
   }
 
   function renderImports(batches, detail) {
-    $('#import-table').innerHTML = batches.map(batch => `<tr><td>#${batch.id}</td>
+    $('#import-table').innerHTML = renderPage('imports', batches).map(batch => `<tr><td>#${batch.id}</td>
       <td>${escapeHTML(batch.source)}</td><td>${batch.succeeded + batch.failed} / ${batch.total}</td>
       <td>${batch.succeeded}</td><td>${batch.failed}</td><td>${date.format(new Date(batch.created_at))}</td>
       <td><button type="button" class="secondary" data-import-id="${batch.id}">查看进度</button></td></tr>`
     ).join('') || empty(7, '暂无导入批次。');
-    renderPage('imports', batches, 'import');
     $('#import-details').hidden = !detail;
+    $('#import-detail-loading').hidden = Boolean(detail);
     if (!detail) return;
 
     $('#import-detail-title').textContent = `导入批次 #${detail.id}`;
@@ -1087,7 +1194,7 @@ import { mountAccountViews } from './account-views.js';
     }
     importRun.rejectedFiles = importUploads.length - batches.length;
     selectedImport = batches.length === 1 ? batches[0].id : null;
-    pages.imports.before = 0;
+    resetPage('imports');
     tell('');
     renderImportRun();
     if (batches.length === importUploads.length) {
@@ -1154,7 +1261,11 @@ import { mountAccountViews } from './account-views.js';
     const button = event.target.closest('[data-import-id]');
     if (!button) return;
     selectedImport = Number(button.dataset.importId);
-    loadView(button);
+    $('#import-details').hidden = true;
+    $('#import-detail-loading').hidden = false;
+    $('#import-detail-loading').textContent = '加载中…';
+    $('#import-detail-dialog').showModal();
+    run(button, refreshView, message => { $('#import-detail-loading').textContent = message; });
   });
 
   $('#retry-import').addEventListener('click', event => {
@@ -1190,12 +1301,11 @@ import { mountAccountViews } from './account-views.js';
 
   function renderPurchases(purchases) {
     const labels = { ordered: '待收货', partial: '部分收货', received: '已收齐' };
-    $('#purchase-table').innerHTML = purchases.map(item => `<tr><td>#${item.id}</td>
+    $('#purchase-table').innerHTML = renderPage('purchases', purchases).map(item => `<tr><td>#${item.id}</td>
       <td>${escapeHTML(item.supplier)}</td><td>${escapeHTML(labels[item.status])}</td>
       <td>${item.received} / ${item.quantity}</td><td>${date.format(new Date(item.created_at))}</td>
       <td><button type="button" class="secondary" data-purchase-id="${item.id}">收货明细</button></td></tr>`
     ).join('') || empty(6, '暂无采购单。');
-    renderPage('purchases', purchases, 'purchase');
   }
 
   function renderReceipt(purchase) {
@@ -1211,7 +1321,8 @@ import { mountAccountViews } from './account-views.js';
         <td>${remaining}</td><td>${input}</td></tr>`;
     }).join('');
     $('button[type="submit"]', form).hidden = purchase.status === 'received';
-    form.hidden = false;
+    const dialog = $('#receipt-dialog');
+    if (!dialog.open) dialog.showModal();
   }
 
   onSubmit('#purchase-form', async (fields, form) => {
@@ -1225,9 +1336,10 @@ import { mountAccountViews } from './account-views.js';
       form.reset();
       purchaseRows.replaceChildren();
       addPurchaseItem();
-      pages.purchases.before = 0;
+      resetPage('purchases');
       selectedPurchase = purchase.id;
       receiptDraft = null;
+      $('#purchase-dialog').close();
       renderReceipt(purchase);
     }
     return `已创建采购单 #${purchase.id}。`;
@@ -1237,6 +1349,7 @@ import { mountAccountViews } from './account-views.js';
     const button = event.target.closest('[data-purchase-id]');
     if (!button) return;
     const id = Number(button.dataset.purchaseId);
+    feedback($('#receipt-dialog-error'), '');
     const owner = session;
     selectedPurchase = id;
     if (receiptDraft?.id !== id) receiptDraft = null;
@@ -1265,9 +1378,69 @@ import { mountAccountViews } from './account-views.js';
     }
     return `采购单 #${id} 已入库 ${items.reduce((total, item) => total + item.quantity, 0)} 件。`;
   });
-  const accountViews = mountAccountViews({
-    api, pages, renderPage, escapeHTML, tell, feedback, run, showView, refresh: refreshView, session: () => session
+  $('#open-batch-stock').addEventListener('click', () => {
+    if (session?.role !== 'admin') return;
+    batchStockRows = catalogRows.filter(row => selections.inventory.has(row.id));
+    if (!batchStockRows.length) return;
+    const form = $('#batch-stock-form');
+    form.reset();
+    $('#batch-stock-items').innerHTML = batchStockRows.map(row => `<tr><td><strong>${escapeHTML(row.name)}</strong><br><small>${escapeHTML(row.code)}</small></td><td>${row.stock}</td><td><input type="number" data-batch-sku="${row.id}" aria-label="${escapeHTML(row.code)} 调整数量" min="${Math.max(-row.stock, -1000000)}" max="1000000" step="1" required placeholder="± 数量"></td></tr>`).join('');
+    feedback($('#batch-stock-dialog-error'), '');
+    $('#batch-stock-dialog').showModal();
   });
+  onSubmit('#batch-stock-form', async fields => {
+    const owner = session;
+    const items = $$('[data-batch-sku]').map(input => ({ sku_id: Number(input.dataset.batchSku), delta: Number(input.value) }));
+    if (!items.length || items.some(item => !Number.isInteger(item.delta) || !item.delta)) throw new Error('每个商品必须填写非零整数调整量。');
+    const reason = fields.get('reason').trim();
+    if (!reason) throw new Error('请填写调整原因。');
+    const data = { reason, items };
+    const payload = JSON.stringify(data);
+    if (stockBatchDraft?.payload !== payload) stockBatchDraft = { payload, key: crypto.randomUUID() };
+    const result = await api('/skus/batch-adjustments', { method: 'POST', data, key: stockBatchDraft.key });
+    if (owner === session) {
+      stockBatchDraft = null;
+      clearSelection('inventory');
+    }
+    return `已调整 ${result.items.length} 个商品的库存。`;
+  });
+
+  $('#open-batch-notify').addEventListener('click', () => {
+    batchNotifyIDs = orderRows.filter(row => row.status === 'shipped' && selections.orders.has(row.id)).map(row => row.id);
+    if (!batchNotifyIDs.length) return;
+    $('#batch-notify-count').textContent = `已选择 ${batchNotifyIDs.length} 笔已发货订单。`;
+    feedback($('#batch-notify-dialog-error'), '');
+    $('#batch-notify-dialog').showModal();
+  });
+  onSubmit('#batch-notify-form', async () => {
+    const owner = session;
+    const result = await api('/notifications/batch', { method: 'POST', data: { order_ids: batchNotifyIDs } });
+    if (owner === session) clearSelection('orders');
+    const queued = result.items.filter(item => item.status === 'queued').length;
+    return `已排队 ${queued} 笔，已有通知 ${result.items.length - queued} 笔。`;
+  });
+
+  $('#open-purchase').addEventListener('click', event => {
+    const owner = session;
+    run(event.currentTarget, async () => {
+      const catalog = await entireCatalog('/skus', owner);
+      if (owner !== session || activeView !== 'purchases') return;
+      skus = catalog;
+      updateSKUChoices();
+      feedback($('#purchase-dialog-error'), '');
+      $('#purchase-dialog').showModal();
+    });
+  });
+  $('#open-team-audit').addEventListener('click', () => $('#team-audit-dialog').showModal());
+  $('#import-detail-dialog').addEventListener('close', () => { selectedImport = null; });
+
+  const accountViews = mountAccountViews({
+    api, readCursorRows, resetPage, renderPage, compactActions, escapeHTML, tell, feedback, run, showView, refresh: refreshView, session: () => session
+  });
+
+  for (const [kind, id] of Object.entries(pageFooters)) {
+    pagerUpdates[kind] = mountPager(document.getElementById(id), pages[kind], (direction, size) => navigatePage(kind, direction, size));
+  }
 
   async function initialize() {
     if (location.pathname === '/join') {

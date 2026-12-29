@@ -8,16 +8,21 @@ TradePilot 是一个用 Go 实现的多租户订单、库存与采购后台。�
 
 ```powershell
 docker compose up -d --wait
-$env:DATABASE_URL = "postgres://tradepilot:tradepilot@127.0.0.1:5432/tradepilot?sslmode=disable"
-$env:REDIS_URL = "redis://127.0.0.1:6379/0"
+if (-not (Test-Path config.yaml)) { Copy-Item config.example.yaml config.yaml }
 $env:DEMO_PASSWORD = "Pilot-Local-2026"
 go run ./cmd/tradepilot seed-demo
-$env:PLATFORM_ADMIN_EMAIL = "platform@tradepilot.example"
+Remove-Item Env:DEMO_PASSWORD
 $env:PLATFORM_ADMIN_PASSWORD = Read-Host "设置平台管理员密码" -MaskInput
 go run ./cmd/tradepilot bootstrap-admin
 Remove-Item Env:PLATFORM_ADMIN_PASSWORD
 go run ./cmd/tradepilot
 ```
+
+首次配置后，日常启动只需在项目根目录执行 `go run ./cmd/tradepilot`（若 PostgreSQL 或 Redis 尚未启动，先执行 `docker compose up -d --wait`）。无需重复初始化账号或配置环境变量。
+
+应用默认从当前工作目录读取 `config.yaml`，其中统一管理 HTTP 地址、PostgreSQL、Redis、导单 worker、提醒间隔和 Agent 设置。配置优先级为：**非空环境变量 > YAML 配置 > 程序默认值**。原有 `DATABASE_URL`、`REDIS_URL` 等环境变量仍然可用，方便容器部署与临时覆盖；如不需要覆盖，清除对应环境变量即可。也可设置 `TRADEPILOT_CONFIG` 指定其他配置文件路径，显式指定的文件不存在时会报错。
+
+`config.example.yaml` 是可提交的配置模板，实际的 `config.yaml` 已加入 `.gitignore`。Agent API Key 和初始化密码只填入本地配置或用环境变量提供，不应提交到 Git。程序不会自动把 Compose 的环境变量传递到 Go 进程。
 
 打开 [TradePilot](http://127.0.0.1:8080/)，输入邮箱和密码，系统会按账号角色进入商家工作台或平台控制台。也可以用 [Swagger UI](http://127.0.0.1:8080/docs) 直接调用 API。
 
@@ -70,7 +75,9 @@ Get-Content -Raw -Encoding utf8 db/008_order_item_prices.sql | docker compose ex
 
 待发货订单超过 24 小时会出现在「发货通知」的超时提醒区。要快速演示，可在启动前设置 `$env:SHIPMENT_REMINDER_AFTER = "15s"` 和 `$env:SHIPMENT_REMINDER_INTERVAL = "2s"`，再录一笔保持待发货的订单。扫描只生成提醒，订单状态仍由员工处理。
 
-`IMPORT_WORKERS` 可设为 1 至 16，默认 4。对比不同 worker 数时，使用同规模、不同外部订单编号的文件，并控制初始库存和 SKU 分布。
+`IMPORT_WORKERS` 可设为 1 至 16，默认 4。每次领取最多 100 笔订单，按店铺批量写入。每个批次内，相同商品的扣减合并成一次库存更新，订单明细和库存流水逐单保存。批量事务与已有订单冲突或遇到业务校验失败时，逐笔处理以保留每笔订单的结果。对比不同 worker 数时，使用同规模、不同外部订单编号的文件，并控制初始库存和商品分布。
+
+本地可设置 `IMPORT_REDIS_RESERVATIONS=true` 并配置 `REDIS_URL`，对比批量写入前加一层短时库存预占的表现。PostgreSQL 提交后订单才算导入成功。Redis 暂时不可用或预占未获准时，库存由 PostgreSQL 按当前数据校验。
 
 ## 批量操作 API
 
@@ -85,7 +92,7 @@ Get-Content -Raw -Encoding utf8 db/008_order_item_prices.sql | docker compose ex
 - [订单事务](internal/store/orders.go) 处理幂等录单、库存与流水更新、状态流转。发货状态和待发送事件写在同一个事务中。
 - [异步发货通知](internal/shipment/worker.go) 将待发送事件投递到 Redis Streams。拉取协程把消息放到有上限的 channel，四个 worker 并发写通知。写入后确认消息。消费进程中断时，其他 worker 可以领取超时未确认的消息。
 - [通知持久化](internal/store/shipments.go) 用事件 ID 作为通知主键，重复投递会得到同一条通知。通知查询经由事件表限定商家范围。
-- [批量导单](internal/operations/imports.go) 通过有界 channel 把数据库任务交给固定数量的 goroutine。任务领取带超时租约，处理进程退出后可以重新领取。
+- [批量导单](internal/operations/imports.go) 通过 channel 把已领取的任务交给空闲的 worker。任务领取带超时租约，处理进程退出后可以重新领取。
 - [采购收货](internal/store/purchases.go) 在同一事务内更新采购明细、库存和流水。每次收货使用独立的幂等键。
 - [提醒扫描](internal/operations/reminders.go) 用 ticker 定期扫描超时订单，以数据库唯一约束保证同一笔订单只生成一条提醒。
 
@@ -95,8 +102,8 @@ Redis 短暂不可用时，发货事件保存在 PostgreSQL 等待投递。Redis
 
 ```powershell
 go vet ./...
-$env:TRADEPILOT_TEST_DATABASE_URL = $env:DATABASE_URL
-$env:TRADEPILOT_TEST_REDIS_URL = $env:REDIS_URL
+$env:TRADEPILOT_TEST_DATABASE_URL = "postgres://tradepilot:tradepilot@127.0.0.1:5432/tradepilot?sslmode=disable"
+$env:TRADEPILOT_TEST_REDIS_URL = "redis://127.0.0.1:6379/0"
 go test -count=1 ./...
 ```
 

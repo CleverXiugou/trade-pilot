@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -26,6 +27,64 @@ func uploadCSV(c client, source, contents string) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
 	c.router.ServeHTTP(response, request)
 	return response
+}
+
+func TestImportBatchCommitsOrdersStockAndJobResults(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	data := testStore(t)
+	router := httpapi.New(data, nil, nil)
+	admin := login(t, router, "orchard", "admin")
+	staff := login(t, router, "orchard", "staff")
+	coffee := createSKU(t, admin, "BATCH-COFFEE", 10)
+	apple := createSKU(t, admin, "BATCH-APPLE", 2)
+	const header = "external_order_no,customer,sku_code,quantity,unit_price\n"
+	const rows = "A,客户甲,BATCH-COFFEE,2,15.90\nA,客户甲,BATCH-COFFEE,1,\n" +
+		"B,客户乙,BATCH-COFFEE,1,\nB,客户乙,BATCH-APPLE,1,\n"
+	prepare := func(csv string) (store.ImportSummary, store.ImportBatch) {
+		t.Helper()
+		summary := decode[store.ImportSummary](t, uploadCSV(staff, "batch-test", header+csv), 202)
+		jobs, err := data.ClaimImports(t.Context(), 100)
+		if err != nil || len(jobs) != 2 {
+			t.Fatalf("expected two claimed orders: %d %v", len(jobs), err)
+		}
+		batch, err := data.PrepareImportBatch(t.Context(), jobs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return summary, batch
+	}
+	summary, batch := prepare(rows)
+	if err := data.CommitImportBatch(t.Context(), batch); err != nil {
+		t.Fatal(err)
+	}
+	detail := decode[store.ImportDetail](t, staff.send("GET", fmt.Sprintf("/imports/%d", summary.ID), "", nil), 200)
+	if detail.Succeeded != 2 || detail.Results[0].OrderID == nil {
+		t.Fatalf("batch result was not committed with the orders: %+v", detail)
+	}
+	order := decode[store.Order](t, staff.send("GET", orderPath(*detail.Results[0].OrderID), "", nil), 200)
+	expected := []store.OrderItem{
+		{SKUID: coffee.ID, Quantity: 2, UnitPriceCents: 1590},
+		{SKUID: coffee.ID, Quantity: 1, UnitPriceCents: 1990},
+	}
+	if !slices.Equal(order.Items, expected) || getStock(t, staff, coffee.ID) != 6 || getStock(t, staff, apple.ID) != 1 {
+		t.Fatalf("unexpected batch stock or priced order: %+v", order)
+	}
+
+	_, replay := prepare(rows)
+	if err := data.CommitImportBatch(t.Context(), replay); !errors.Is(err, store.ErrImportBatchFallback) {
+		t.Fatalf("duplicate batch should use the individual idempotency path, got %v", err)
+	}
+	failed, shortage := prepare("C,客户丙,BATCH-COFFEE,2,\nD,客户丁,BATCH-APPLE,2,\n")
+	if err := data.CommitImportBatch(t.Context(), shortage); !errors.Is(err, store.ErrImportBatchFallback) {
+		t.Fatalf("stock shortage should use the individual validation path, got %v", err)
+	}
+	if getStock(t, staff, coffee.ID) != 6 || getStock(t, staff, apple.ID) != 1 {
+		t.Fatal("failed batch committed a partial inventory deduction")
+	}
+	detail = decode[store.ImportDetail](t, staff.send("GET", fmt.Sprintf("/imports/%d", failed.ID), "", nil), 200)
+	if detail.Processing != 2 || detail.Succeeded != 0 {
+		t.Fatalf("rolled-back batch changed job results: %+v", detail)
+	}
 }
 
 func TestImportsAndPurchasing(t *testing.T) {

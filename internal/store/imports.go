@@ -1,12 +1,13 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -156,31 +157,44 @@ type ImportJob struct {
 }
 
 func (s *Store) ClaimImport(ctx context.Context) (ImportJob, bool, error) {
-	var job ImportJob
-	var payload []byte
+	jobs, err := s.ClaimImports(ctx, 1)
+	if err != nil || len(jobs) == 0 {
+		return ImportJob{}, false, err
+	}
+	return jobs[0], true, nil
+}
+
+func (s *Store) ClaimImports(ctx context.Context, limit int) ([]ImportJob, error) {
 	// A process may exit after claiming. The lease lets another worker resume that order.
-	err := s.db.QueryRowContext(ctx, `
+	rows, err := s.db.QueryContext(ctx, `
         WITH next AS (
             SELECT id FROM import_orders
             WHERE status = 'queued' OR (status = 'processing' AND claim_until <= now())
-            ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED
+            ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED
         )
         UPDATE import_orders r SET status = 'processing', attempt = r.attempt + 1,
             claim_until = now() + interval '60 seconds'
         FROM next, order_imports b
         WHERE r.id = next.id AND b.tenant_id = r.tenant_id AND b.id = r.import_id
-        RETURNING r.id, r.tenant_id, r.attempt, b.source, r.payload`).
-		Scan(&job.ID, &job.TenantID, &job.Attempt, &job.Source, &payload)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ImportJob{}, false, nil
-	}
+        RETURNING r.id, r.tenant_id, r.attempt, b.source, r.payload`, limit)
 	if err != nil {
-		return ImportJob{}, false, err
+		return nil, err
 	}
-	if err := json.Unmarshal(payload, &job.Order); err != nil {
-		return ImportJob{}, false, err
+	defer rows.Close()
+	var jobs []ImportJob
+	for rows.Next() {
+		var job ImportJob
+		var payload []byte
+		if err := rows.Scan(&job.ID, &job.TenantID, &job.Attempt, &job.Source, &payload); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(payload, &job.Order); err != nil {
+			return nil, fmt.Errorf("decode import job %d: %w", job.ID, err)
+		}
+		jobs = append(jobs, job)
 	}
-	return job, true, nil
+	slices.SortFunc(jobs, func(a, b ImportJob) int { return cmp.Compare(a.ID, b.ID) })
+	return jobs, rows.Err()
 }
 
 func (s *Store) FinishImport(ctx context.Context, job ImportJob, orderID *int64, failure *string) error {
@@ -200,39 +214,58 @@ func (s *Store) CreateImportedOrder(ctx context.Context, job ImportJob) (Order, 
 	for _, item := range job.Order.Items {
 		codes = append(codes, item.Code)
 	}
-	rows, err := s.db.QueryContext(ctx, `
-        SELECT id, code FROM skus WHERE tenant_id = $1 AND code = ANY($2::text[])`, job.TenantID, codes)
+	skus, err := s.lookupImportSKUs(ctx, job.TenantID, codes)
 	if err != nil {
 		return Order{}, err
 	}
-	defer rows.Close()
-	ids := make(map[string]int64, len(codes))
-	for rows.Next() {
-		var id int64
-		var code string
-		if err := rows.Scan(&id, &code); err != nil {
-			return Order{}, err
-		}
-		ids[code] = id
-	}
-	if err := rows.Err(); err != nil {
+	input, err := importedOrderDraft(job.Order, skus)
+	if err != nil {
 		return Order{}, err
 	}
-	rows.Close()
+	order, _, err := s.createOrder(ctx, job.TenantID, importOrderKey(job), input)
+	return order, err
+}
 
-	input := orderDraft{Customer: job.Order.Customer, Items: make([]orderLineInput, 0, len(job.Order.Items))}
-	for _, item := range job.Order.Items {
-		id, exists := ids[item.Code]
+type importSKU struct {
+	id    int64
+	stock int64
+}
+
+func (s *Store) lookupImportSKUs(ctx context.Context, tenantID int64, codes []string) (map[string]importSKU, error) {
+	rows, err := s.db.QueryContext(ctx, `
+        SELECT id, code, stock FROM skus WHERE tenant_id = $1 AND code = ANY($2::text[])`, tenantID, codes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	skus := make(map[string]importSKU, len(codes))
+	for rows.Next() {
+		var sku importSKU
+		var code string
+		if err := rows.Scan(&sku.id, &code, &sku.stock); err != nil {
+			return nil, err
+		}
+		skus[code] = sku
+	}
+	return skus, rows.Err()
+}
+
+func importedOrderDraft(order ImportOrder, skus map[string]importSKU) (orderDraft, error) {
+	input := orderDraft{Customer: order.Customer, Items: make([]orderLineInput, 0, len(order.Items))}
+	for _, item := range order.Items {
+		sku, exists := skus[item.Code]
 		if !exists {
-			return Order{}, fmt.Errorf("SKU %s: %w", item.Code, ErrNotFound)
+			return orderDraft{}, fmt.Errorf("SKU %s: %w", item.Code, ErrNotFound)
 		}
 		input.Items = append(input.Items, orderLineInput{
-			ItemInput: ItemInput{SKUID: id, Quantity: item.Quantity}, UnitPriceCents: item.UnitPriceCents,
+			ItemInput: ItemInput{SKUID: sku.id, Quantity: item.Quantity}, UnitPriceCents: item.UnitPriceCents,
 		})
 	}
 
+	return input, nil
+}
+
+func importOrderKey(job ImportJob) string {
 	// The same external order can arrive in different files or be reclaimed after committing.
-	key := fmt.Sprintf("tradepilot:csv:%x", sha256.Sum256([]byte(job.Source+"\x00"+job.Order.Number)))
-	order, _, err := s.createOrder(ctx, job.TenantID, key, input)
-	return order, err
+	return fmt.Sprintf("tradepilot:csv:%x", sha256.Sum256([]byte(job.Source+"\x00"+job.Order.Number)))
 }

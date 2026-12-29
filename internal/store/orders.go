@@ -80,10 +80,10 @@ func compareOrderLines(a, b orderLineInput) int {
 	}
 }
 
-func (s *Store) createOrder(ctx context.Context, tenantID int64, key string, input orderDraft) (Order, bool, error) {
+func normalizeOrderDraft(input *orderDraft) (map[int64]int64, error) {
 	input.Customer = strings.TrimSpace(input.Customer)
 	if input.Customer == "" || len(input.Items) == 0 || len(input.Items) > 50 {
-		return Order{}, false, ErrInvalidOrder
+		return nil, ErrInvalidOrder
 	}
 	// Use the same SKU lock order for creation and cancellation.
 	slices.SortFunc(input.Items, compareOrderLines)
@@ -94,15 +94,30 @@ func (s *Store) createOrder(ctx context.Context, tenantID int64, key string, inp
 			quantities[item.SKUID] > 1000000 ||
 			(item.UnitPriceCents != nil && (*item.UnitPriceCents < 0 || *item.UnitPriceCents > 1000000000)) ||
 			(i > 0 && compareOrderLines(input.Items[i-1], item) == 0) {
-			return Order{}, false, ErrInvalidOrder
+			return nil, ErrInvalidOrder
 		}
 	}
+	return quantities, nil
+}
+
+func orderRequestHash(input orderDraft) ([sha256.Size]byte, error) {
 	// With no price overrides, the JSON matches the earlier request hashes.
 	payload, err := json.Marshal(input)
 	if err != nil {
+		return [sha256.Size]byte{}, err
+	}
+	return sha256.Sum256(payload), nil
+}
+
+func (s *Store) createOrder(ctx context.Context, tenantID int64, key string, input orderDraft) (Order, bool, error) {
+	quantities, err := normalizeOrderDraft(&input)
+	if err != nil {
 		return Order{}, false, err
 	}
-	hash := sha256.Sum256(payload)
+	hash, err := orderRequestHash(input)
+	if err != nil {
+		return Order{}, false, err
+	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

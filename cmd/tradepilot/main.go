@@ -10,12 +10,12 @@ import (
 	"net/mail"
 	"os"
 	"os/signal"
-	"strconv"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/CleverXiugou/trade-pilot/internal/agent"
+	"github.com/CleverXiugou/trade-pilot/internal/config"
 	"github.com/CleverXiugou/trade-pilot/internal/httpapi"
 	"github.com/CleverXiugou/trade-pilot/internal/operations"
 	"github.com/CleverXiugou/trade-pilot/internal/shipment"
@@ -32,11 +32,16 @@ func main() {
 }
 
 func run() error {
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		return errors.New("DATABASE_URL is required")
+	cfg, err := config.Load()
+	if err != nil {
+		return err
 	}
-	data, err := store.Open(dsn)
+	if len(os.Args) == 1 {
+		if err := cfg.ValidateServer(); err != nil {
+			return err
+		}
+	}
+	data, err := store.Open(cfg.Database.URL)
 	if err != nil {
 		return err
 	}
@@ -56,48 +61,34 @@ func run() error {
 		if len(os.Args) == 2 {
 			switch os.Args[1] {
 			case "seed-demo":
-				return data.SeedDemo(ctx, os.Getenv("DEMO_PASSWORD"))
+				return data.SeedDemo(ctx, cfg.Bootstrap.DemoPassword)
 			case "bootstrap-admin":
-				email := store.NormalizeEmail(os.Getenv("PLATFORM_ADMIN_EMAIL"))
+				email := store.NormalizeEmail(cfg.Bootstrap.PlatformAdminEmail)
 				parsed, err := mail.ParseAddress(email)
 				if err != nil || parsed.Address != email || parsed.Name != "" || len(email) > 254 {
 					return errors.New("PLATFORM_ADMIN_EMAIL must be a valid email address")
 				}
-				return data.BootstrapPlatform(ctx, email, os.Getenv("PLATFORM_ADMIN_PASSWORD"))
+				return data.BootstrapPlatform(ctx, email, cfg.Bootstrap.PlatformAdminPassword)
 			}
 		}
 		return errors.New("usage: tradepilot [seed-demo | bootstrap-admin]")
 	}
 
 	var assistant *agent.Agent
-	if endpoint := os.Getenv("AGENT_URL"); endpoint != "" {
-		assistant, err = agent.New(data, endpoint, os.Getenv("AGENT_MODEL"), os.Getenv("AGENT_API_KEY"))
+	if endpoint := cfg.Agent.URL; endpoint != "" {
+		assistant, err = agent.New(data, endpoint, cfg.Agent.Model, cfg.Agent.APIKey)
 		if err != nil {
 			return err
 		}
 	}
 
-	if os.Getenv("GIN_MODE") == "" {
-		gin.SetMode(gin.ReleaseMode)
-	}
-	importWorkers := 4
-	if value := os.Getenv("IMPORT_WORKERS"); value != "" {
-		importWorkers, err = strconv.Atoi(value)
-		if err != nil || importWorkers < 1 || importWorkers > 16 {
-			return errors.New("IMPORT_WORKERS must be between 1 and 16")
-		}
-	}
-	reminderAfter, err := durationSetting("SHIPMENT_REMINDER_AFTER", 24*time.Hour)
-	if err != nil {
-		return err
-	}
-	reminderInterval, err := durationSetting("SHIPMENT_REMINDER_INTERVAL", 15*time.Second)
-	if err != nil {
-		return err
-	}
+	gin.SetMode(cfg.Server.GinMode)
+	importWorkers := cfg.Import.Workers
+	reminderAfter := cfg.Shipment.ReminderAfter
+	reminderInterval := cfg.Shipment.ReminderInterval
 	var shipping *shipment.Worker
 	var redisClient *redis.Client
-	if redisURL := os.Getenv("REDIS_URL"); redisURL != "" {
+	if redisURL := cfg.Redis.URL; redisURL != "" {
 		options, err := redis.ParseURL(redisURL)
 		if err != nil {
 			return fmt.Errorf("invalid REDIS_URL: %w", err)
@@ -108,9 +99,13 @@ func run() error {
 		defer redisClient.Close()
 		shipping = shipment.New(data, redisClient, shipment.Stream, rand.Text(), 4)
 	}
+	var importRedis *redis.Client
+	if cfg.Import.RedisReservations {
+		importRedis = redisClient
+	}
 	workerContext, stopWorkers := context.WithCancel(ctx)
 	var workers sync.WaitGroup
-	workers.Go(func() { operations.RunImports(workerContext, data, importWorkers) })
+	workers.Go(func() { operations.RunImportsWithRedis(workerContext, data, importWorkers, importRedis) })
 	workers.Go(func() { operations.RunReminders(workerContext, data, reminderAfter, reminderInterval) })
 	if shipping != nil {
 		workers.Go(func() { shipping.Run(workerContext) })
@@ -119,10 +114,7 @@ func run() error {
 		stopWorkers()
 		workers.Wait()
 	}()
-	address := os.Getenv("HTTP_ADDR")
-	if address == "" {
-		address = "127.0.0.1:8080"
-	}
+	address := cfg.Server.Address
 	server := &http.Server{
 		Addr: address, Handler: httpapi.New(data, assistant, redisClient),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
@@ -130,7 +122,7 @@ func run() error {
 	}
 	stopped := make(chan error, 1)
 	go func() { stopped <- server.ListenAndServe() }()
-	slog.Info("tradepilot listening", "address", address)
+	slog.Info("tradepilot listening", "address", address, "import_workers", importWorkers, "import_redis_reservations", importRedis != nil)
 
 	select {
 	case err := <-stopped:
@@ -140,16 +132,4 @@ func run() error {
 		defer cancel()
 		return server.Shutdown(shutdown)
 	}
-}
-
-func durationSetting(name string, fallback time.Duration) (time.Duration, error) {
-	value := os.Getenv(name)
-	if value == "" {
-		return fallback, nil
-	}
-	duration, err := time.ParseDuration(value)
-	if err != nil || duration < time.Second {
-		return 0, fmt.Errorf("%s must be a duration of at least 1s", name)
-	}
-	return duration, nil
 }

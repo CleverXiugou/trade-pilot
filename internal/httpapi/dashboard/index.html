@@ -91,7 +91,7 @@
         <div><span id="merchant-name"></span><span class="role" id="role-name"></span></div>
         <div class="account-controls"><span id="signed-in-email"></span><button id="logout" class="secondary" type="button">退出登录</button></div>
       </header>
-      <p id="workspace-message" class="feedback global-feedback" role="status" hidden></p>
+      <p id="workspace-message" class="feedback global-feedback toast" role="status" aria-live="polite" hidden></p>
 
       <div id="inventory-heading" class="module-heading" hidden>
         <header class="section-head">
@@ -115,16 +115,14 @@
           <button class="secondary" type="submit">搜索</button>
         </form>
         <div class="panel table-panel">
+          <div class="selection-toolbar" id="inventory-selection" hidden><strong id="inventory-selected-count"></strong><button type="button" class="secondary" id="open-batch-stock">批量调整库存</button><button type="button" class="plain-link" data-clear-selection="inventory">取消选择</button></div>
           <div class="scroll">
             <table>
-              <thead><tr><th>商品名称</th><th>商品编码</th><th>单价</th><th>可用库存</th><th>安全库存</th><th>状态</th><th>操作</th></tr></thead>
+              <thead><tr><th class="select-col" id="inventory-select-head" hidden><input type="checkbox" id="inventory-select-all" aria-label="选择本页商品"></th><th>商品名称</th><th>商品编码</th><th>单价</th><th>可用库存</th><th>安全库存</th><th>状态</th><th>操作</th></tr></thead>
               <tbody id="sku-table"></tbody>
             </table>
           </div>
-          <div class="pagination" id="catalog-pages" hidden>
-            <button class="secondary" id="catalog-previous" type="button">上一页</button>
-            <button class="secondary" id="catalog-next" type="button">下一页</button>
-          </div>
+          <div class="pagination" id="catalog-pages"></div>
         </div>
 
       </section>
@@ -133,7 +131,10 @@
         <div class="table-tools movement-tools">
           <label for="movement-sku">商品<select id="movement-sku"></select></label>
         </div>
-        <div class="panel table-panel" id="movement-details"></div>
+        <div class="panel table-panel">
+          <div class="scroll"><table><thead><tr><th>库存变化</th><th>原因</th><th>时间</th></tr></thead><tbody id="movement-details"></tbody></table></div>
+          <div class="pagination" id="movement-pages"></div>
+        </div>
       </section>
 
       <div id="orders-heading" class="module-heading" hidden>
@@ -159,17 +160,14 @@
           <button type="button" data-order-status="cancelled" aria-pressed="false">已取消</button>
         </div>
         <div class="panel table-panel">
+          <div class="selection-toolbar" id="orders-selection" hidden><strong id="orders-selected-count"></strong><button type="button" class="secondary" id="open-batch-notify">补发通知</button><button type="button" class="plain-link" data-clear-selection="orders">取消选择</button></div>
           <div class="scroll">
             <table>
-              <thead><tr><th>订单号</th><th>客户</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead>
+              <thead><tr><th class="select-col"><input type="checkbox" id="orders-select-all" aria-label="选择本页已发货订单"></th><th>订单号</th><th>客户</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead>
               <tbody id="order-table"></tbody>
             </table>
           </div>
-          <div class="details" id="order-details" hidden></div>
-          <div class="pagination" id="order-pages" hidden>
-            <button class="secondary" type="button" data-page="orders" data-direction="latest">回到最新</button>
-            <button class="secondary" type="button" data-page="orders" data-direction="older">下一页</button>
-          </div>
+          <div class="pagination" id="order-pages"></div>
         </div>
       </section>
 
@@ -193,39 +191,15 @@
               <tbody id="import-table"></tbody>
             </table>
           </div>
-          <div class="pagination" id="import-pages" hidden>
-            <button class="secondary" type="button" data-page="imports" data-direction="latest">回到最新</button>
-            <button class="secondary" type="button" data-page="imports" data-direction="older">下一页</button>
-          </div>
-        </div>
-        <div class="panel details" id="import-details" hidden>
-          <div class="section-head">
-            <div><h2 id="import-detail-title"></h2><p id="import-progress"></p></div>
-            <button type="button" class="secondary" id="retry-import">重试失败订单</button>
-          </div>
-          <div class="scroll">
-            <table>
-              <thead><tr><th>外部订单号</th><th>处理结果</th><th>系统订单号</th><th>失败原因</th></tr></thead>
-              <tbody id="import-result-table"></tbody>
-            </table>
-          </div>
+          <div class="pagination" id="import-pages"></div>
         </div>
       </section>
 
       <section id="purchases" class="view" hidden>
         <header class="section-head">
-          <div><h1>采购补货</h1><p>采购单按每次实收到货入库，并记录各商品的未收数量。</p></div>
-          <button class="secondary" data-refresh type="button">刷新</button>
+          <h1>采购补货</h1><div class="actions"><button class="secondary" data-refresh type="button">刷新</button><button class="primary" id="open-purchase" type="button">＋ 新建采购单</button></div>
         </header>
-        <form id="purchase-form" class="panel form-panel order-form">
-          <h2>创建采购单</h2>
-          <label>供应商<input name="supplier" placeholder="供应商名称" maxlength="120" required></label>
-          <div id="purchase-items"></div>
-          <div class="actions">
-            <button class="secondary" id="add-purchase-item" type="button">添加采购商品</button>
-            <button class="primary" type="submit">创建采购单</button>
-          </div>
-        </form>
+
         <div class="panel table-panel">
           <div class="scroll">
             <table>
@@ -233,67 +207,43 @@
               <tbody id="purchase-table"></tbody>
             </table>
           </div>
-          <div class="pagination" id="purchase-pages" hidden>
-            <button class="secondary" type="button" data-page="purchases" data-direction="latest">回到最新</button>
-            <button class="secondary" type="button" data-page="purchases" data-direction="older">下一页</button>
-          </div>
+          <div class="pagination" id="purchase-pages"></div>
         </div>
-        <form id="receipt-form" class="panel form-panel" hidden>
-          <h2 id="purchase-detail-title"></h2>
-          <div class="scroll">
-            <table>
-              <thead><tr><th>商品编码</th><th>应收</th><th>已收</th><th>未收</th><th>本次收货</th></tr></thead>
-              <tbody id="receipt-items"></tbody>
-            </table>
-          </div>
-          <button class="primary" type="submit">确认收货</button>
-        </form>
+
       </section>
 
       <section id="notifications" class="view module-view" hidden>
-        <div class="panel table-panel">
+        <div class="table-tools order-filters" aria-label="通知类型"><button type="button" data-notification-kind="notification" aria-pressed="true">发货通知</button><button type="button" data-notification-kind="reminder" aria-pressed="false">超时提醒</button></div>
+        <div class="panel table-panel" id="notification-panel">
           <div class="scroll">
             <table>
               <thead><tr><th>订单号</th><th>通知</th><th>生成时间</th></tr></thead>
               <tbody id="notification-table"></tbody>
             </table>
           </div>
-          <div class="pagination" id="notification-pages" hidden>
-            <button class="secondary" type="button" data-page="notifications" data-direction="latest">回到最新</button>
-            <button class="secondary" type="button" data-page="notifications" data-direction="older">下一页</button>
-          </div>
+          <div class="pagination" id="notification-pages"></div>
         </div>
-        <div class="panel details">
-          <h2>发货超时提醒</h2>
+        <div class="panel table-panel" id="reminder-panel" hidden>
           <div class="scroll">
             <table>
               <thead><tr><th>订单号</th><th>当前状态</th><th>录单时间</th><th>提醒时间</th></tr></thead>
               <tbody id="reminder-table"></tbody>
             </table>
           </div>
-          <div class="pagination" id="reminder-pages" hidden>
-            <button class="secondary" type="button" data-page="reminders" data-direction="latest">回到最新</button>
-            <button class="secondary" type="button" data-page="reminders" data-direction="older">下一页</button>
-          </div>
+          <div class="pagination" id="reminder-pages"></div>
         </div>
       </section>
       <section id="team" class="view" hidden>
-        <header class="section-head"><h1>员工管理</h1><button type="button" class="primary" id="open-invitation">邀请员工</button></header>
+        <header class="section-head"><h1>员工管理</h1><div class="actions"><button type="button" class="secondary" id="open-team-audit">操作日志</button><button type="button" class="primary" id="open-invitation">邀请员工</button></div></header>
         <form id="team-search" class="table-tools" role="search">
           <input name="query" type="search" placeholder="搜索姓名或邮箱" aria-label="搜索店铺员工">
           <button class="secondary" type="submit">搜索</button>
         </form>
         <div class="panel table-panel">
           <div class="scroll"><table><thead><tr><th>姓名</th><th>邮箱</th><th>角色</th><th>状态</th><th>操作</th></tr></thead><tbody id="team-table"></tbody></table></div>
-          <div class="pagination" id="team-pages" hidden>
-            <button class="secondary" type="button" data-page="team" data-direction="latest">回到最新</button>
-            <button class="secondary" type="button" data-page="team" data-direction="older">下一页</button>
-          </div>
+          <div class="pagination" id="team-pages"></div>
         </div>
-        <details class="panel audit-panel">
-          <summary>操作日志</summary>
-          <div class="scroll"><table><thead><tr><th>时间</th><th>操作人</th><th>操作</th><th>对象</th></tr></thead><tbody id="team-audit-table"></tbody></table></div>
-        </details>
+
       </section>
 
       <section id="shop-profile" class="view" hidden>
@@ -317,10 +267,7 @@
         </form>
         <div class="panel table-panel">
           <div class="scroll"><table><thead><tr><th>店铺</th><th>状态</th><th>账号数</th><th>操作</th></tr></thead><tbody id="platform-shop-table"></tbody></table></div>
-          <div class="pagination" id="platform-shop-pages" hidden>
-            <button class="secondary" type="button" data-page="platform-shops" data-direction="latest">回到最新</button>
-            <button class="secondary" type="button" data-page="platform-shops" data-direction="older">下一页</button>
-          </div>
+          <div class="pagination" id="platform-shop-pages"></div>
         </div>
       </section>
 
@@ -333,10 +280,7 @@
         </form>
         <div class="panel table-panel">
           <div class="scroll"><table><thead><tr><th>姓名</th><th>邮箱</th><th>店铺</th><th>角色</th><th>状态</th><th>操作</th></tr></thead><tbody id="platform-account-table"></tbody></table></div>
-          <div class="pagination" id="platform-account-pages" hidden>
-            <button class="secondary" type="button" data-page="platform-accounts" data-direction="latest">回到最新</button>
-            <button class="secondary" type="button" data-page="platform-accounts" data-direction="older">下一页</button>
-          </div>
+          <div class="pagination" id="platform-account-pages"></div>
         </div>
       </section>
 
@@ -344,10 +288,7 @@
         <header class="section-head"><h1>操作日志</h1><button class="secondary" data-refresh type="button">刷新</button></header>
         <div class="panel table-panel">
           <div class="scroll"><table><thead><tr><th>时间</th><th>操作人</th><th>店铺</th><th>操作</th><th>对象</th></tr></thead><tbody id="platform-audit-table"></tbody></table></div>
-          <div class="pagination" id="platform-audit-pages" hidden>
-            <button class="secondary" type="button" data-page="platform-audit" data-direction="latest">回到最新</button>
-            <button class="secondary" type="button" data-page="platform-audit" data-direction="older">下一页</button>
-          </div>
+          <div class="pagination" id="platform-audit-pages"></div>
         </div>
       </section>
       <dialog id="order-dialog" class="operation-dialog" aria-labelledby="order-dialog-title">
@@ -378,6 +319,74 @@
             <button class="secondary" id="open-import-records" type="button" hidden>查看订单处理进度</button>
             <button class="primary" type="submit" disabled>开始导入</button>
           </div>
+        </form>
+      </dialog>
+
+      <dialog id="order-detail-dialog" class="detail-drawer" aria-labelledby="order-detail-heading">
+        <div class="dialog-head"><h2 id="order-detail-heading">订单明细</h2><button type="button" class="plain-button" data-close-dialog aria-label="关闭">×</button></div>
+        <div class="drawer-content" id="order-details"></div>
+      </dialog>
+      <dialog id="import-detail-dialog" class="detail-drawer" aria-labelledby="import-detail-heading">
+        <div class="dialog-head"><h2 id="import-detail-heading">导入明细</h2><button type="button" class="plain-button" data-close-dialog aria-label="关闭">×</button></div>
+        <p id="import-detail-loading" class="empty" hidden>加载中…</p>
+        <div class="drawer-content" id="import-details" hidden>
+          <div class="section-head">
+            <div><h2 id="import-detail-title"></h2><p id="import-progress"></p></div>
+            <button type="button" class="secondary" id="retry-import">重试失败订单</button>
+          </div>
+          <div class="scroll">
+            <table>
+              <thead><tr><th>外部订单号</th><th>处理结果</th><th>系统订单号</th><th>失败原因</th></tr></thead>
+              <tbody id="import-result-table"></tbody>
+            </table>
+          </div>
+        </div>
+      </dialog>
+      <dialog id="purchase-dialog" class="operation-dialog" aria-labelledby="purchase-dialog-title">
+        <div class="dialog-head"><h2 id="purchase-dialog-title">新建采购单</h2><button type="button" class="plain-button" data-close-dialog aria-label="关闭">×</button></div>
+        <form id="purchase-form" class="operation-form">
+
+          <label>供应商<input name="supplier" placeholder="供应商名称" maxlength="120" required></label>
+          <div id="purchase-items"></div>
+          <div class="actions">
+            <button class="secondary" id="add-purchase-item" type="button">添加采购商品</button>
+            <button class="primary" type="submit">创建采购单</button>
+          </div>
+        <p class="feedback" id="purchase-dialog-error" role="alert" hidden></p></form>
+      </dialog>
+      <dialog id="receipt-dialog" class="detail-drawer operation-dialog" data-keep-open aria-labelledby="receipt-dialog-title">
+        <div class="dialog-head"><h2 id="receipt-dialog-title">采购收货</h2><button type="button" class="plain-button" data-close-dialog aria-label="关闭">×</button></div>
+        <form id="receipt-form" class="drawer-form">
+          <h3 id="purchase-detail-title"></h3>
+          <div class="scroll">
+            <table>
+              <thead><tr><th>商品编码</th><th>应收</th><th>已收</th><th>未收</th><th>本次收货</th></tr></thead>
+              <tbody id="receipt-items"></tbody>
+            </table>
+          </div>
+          <button class="primary" type="submit">确认收货</button>
+        <p class="feedback" id="receipt-dialog-error" role="status" hidden></p></form>
+      </dialog>
+      <dialog id="team-audit-dialog" class="detail-drawer" aria-labelledby="team-audit-title">
+        <div class="dialog-head"><h2 id="team-audit-title">操作日志</h2><button type="button" class="plain-button" data-close-dialog aria-label="关闭">×</button></div>
+        <div class="panel table-panel"><div class="scroll"><table><thead><tr><th>时间</th><th>操作人</th><th>操作</th><th>对象</th></tr></thead><tbody id="team-audit-table"></tbody></table></div><div class="pagination" id="team-audit-pages"></div></div>
+      </dialog>
+      <dialog id="batch-stock-dialog" class="operation-dialog" aria-labelledby="batch-stock-title">
+        <div class="dialog-head"><h2 id="batch-stock-title">批量调整库存</h2><button type="button" class="plain-button" data-close-dialog aria-label="关闭">×</button></div>
+        <form id="batch-stock-form">
+          <div class="scroll batch-stock-scroll"><table><thead><tr><th>商品</th><th>当前库存</th><th>调整数量</th></tr></thead><tbody id="batch-stock-items"></tbody></table></div>
+          <label>调整原因<input name="reason" maxlength="120" required placeholder="例如：盘点修正"></label>
+          <p class="field-help">正数增加库存，负数减少库存。</p>
+          <p class="feedback" id="batch-stock-dialog-error" role="alert" hidden></p>
+          <div class="dialog-actions"><button class="primary" type="submit">确认调整</button></div>
+        </form>
+      </dialog>
+      <dialog id="batch-notify-dialog" class="operation-dialog" aria-labelledby="batch-notify-title">
+        <div class="dialog-head"><h2 id="batch-notify-title">批量补发通知</h2><button type="button" class="plain-button" data-close-dialog aria-label="关闭">×</button></div>
+        <form id="batch-notify-form">
+          <p id="batch-notify-count"></p><p class="field-help">仅重新排队缺失的系统发货通知，已有通知不重复生成。</p>
+          <p class="feedback" id="batch-notify-dialog-error" role="alert" hidden></p>
+          <div class="dialog-actions"><button class="primary" type="submit">确认补发</button></div>
         </form>
       </dialog>
     </main>
