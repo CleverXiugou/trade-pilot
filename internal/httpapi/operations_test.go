@@ -2,9 +2,12 @@ package httpapi_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -70,6 +73,19 @@ func TestImportsAndPurchasing(t *testing.T) {
 		!strings.Contains(*first.Results[2].Failure, "UNKNOWN") {
 		t.Fatalf("unexpected per-order results: %+v", first.Results)
 	}
+	legacyPayload, err := json.Marshal(store.OrderInput{Customer: "客户甲", Items: []store.ItemInput{
+		{SKUID: a.ID, Quantity: 3}, {SKUID: b.ID, Quantity: 1},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recordedHash []byte
+	if err := data.DB().QueryRowContext(ctx, "SELECT request_hash FROM orders WHERE id = $1", *first.Results[0].OrderID).Scan(&recordedHash); err != nil {
+		t.Fatal(err)
+	}
+	if legacyHash := sha256.Sum256(legacyPayload); !slices.Equal(recordedHash, legacyHash[:]) {
+		t.Fatal("unpriced imports must keep the request hash used by earlier versions")
+	}
 	gbk, err := simplifiedchinese.GBK.NewEncoder().String(strings.TrimPrefix(csv, "\uFEFF"))
 	if err != nil {
 		t.Fatal(err)
@@ -127,6 +143,79 @@ func TestImportsAndPurchasing(t *testing.T) {
 	movements := decode[[]store.Movement](t, admin.send("GET", skuPath(a.ID)+"/movements", "", nil), 200)
 	if movements[0].Reason != "purchase_received" || movements[0].ReceiptID == nil || movements[0].Delta != 6 {
 		t.Fatalf("missing receipt reference in inventory movements: %+v", movements[0])
+	}
+}
+
+func TestImportPricesAndInventory(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	data := testStore(t)
+	router := httpapi.New(data, nil, nil)
+	staff := login(t, router, "orchard", "staff")
+	admin := login(t, router, "orchard", "admin")
+	coffee := createSKU(t, admin, "COFFEE-PRICED", 10)
+	apple := createSKU(t, admin, "APPLE-PRICED", 0)
+
+	ctx, stop := context.WithTimeout(t.Context(), 15*time.Second)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		operations.RunImports(ctx, data, 4)
+	}()
+	defer func() { stop(); <-done }()
+
+	importCSV := func(rows string) store.ImportResult {
+		t.Helper()
+		const header = "external_order_no,customer,sku_code,quantity,product_name,unit_price\n"
+		batch := decode[store.ImportSummary](t, uploadCSV(staff, "douyin", header+rows), 202)
+		var detail store.ImportDetail
+		waitFor(t, ctx, func() bool {
+			detail = decode[store.ImportDetail](t, staff.send("GET", fmt.Sprintf("/imports/%d", batch.ID), "", nil), 200)
+			return detail.Succeeded+detail.Failed == 1
+		})
+		return detail.Results[0]
+	}
+	const rows = "D1,客户甲,COFFEE-PRICED,2,咖啡,15.90\n" +
+		"D1,客户甲,COFFEE-PRICED,1,咖啡,15.9\n" +
+		"D1,客户甲,COFFEE-PRICED,1,咖啡,0\n" +
+		"D1,客户甲,COFFEE-PRICED,1,咖啡,19.90\n" +
+		"D1,客户甲,COFFEE-PRICED,1,咖啡,\n"
+	created := importCSV(rows)
+	if created.OrderID == nil {
+		t.Fatalf("priced order did not import: %+v", created)
+	}
+	path := orderPath(*created.OrderID)
+	order := decode[store.Order](t, staff.send("GET", path, "", nil), 200)
+	wantItems := []store.OrderItem{
+		{SKUID: coffee.ID, Quantity: 1, UnitPriceCents: 0},
+		{SKUID: coffee.ID, Quantity: 3, UnitPriceCents: 1590},
+		{SKUID: coffee.ID, Quantity: 2, UnitPriceCents: 1990},
+	}
+	if !slices.Equal(order.Items, wantItems) || getStock(t, staff, coffee.ID) != 4 {
+		t.Fatalf("unexpected priced lines: %+v", order.Items)
+	}
+	duplicate := importCSV(strings.ReplaceAll(rows, "咖啡", "挂耳咖啡"))
+	if duplicate.OrderID == nil || *duplicate.OrderID != order.ID || getStock(t, staff, coffee.ID) != 4 {
+		t.Fatal("replaying an import deducted stock or failed to match the original order")
+	}
+	changed := importCSV(strings.Replace(rows, ",15.90\n", ",15.80\n", 1))
+	if changed.Failure == nil || !strings.Contains(*changed.Failure, "idempotency key") {
+		t.Fatalf("price change should conflict with the original import: %+v", changed)
+	}
+	failed := importCSV("D2,客户乙,COFFEE-PRICED,1,咖啡,15.90\nD2,客户乙,APPLE-PRICED,1,苹果,5.00\n")
+	if failed.Failure == nil || !strings.Contains(*failed.Failure, "insufficient stock") ||
+		getStock(t, staff, coffee.ID) != 4 || getStock(t, staff, apple.ID) != 0 {
+		t.Fatal("priced order with unavailable stock should roll back every item")
+	}
+	for range 2 {
+		expectStatus(t, staff.send("POST", path+"/cancel", "", nil), 200)
+	}
+	if getStock(t, staff, coffee.ID) != 10 {
+		t.Fatal("cancelling an order should restore the total stock exactly once")
+	}
+	movements := decode[[]store.Movement](t, staff.send("GET", skuPath(coffee.ID)+"/movements", "", nil), 200)
+	if len(movements) != 3 || movements[0].Reason != "order_cancelled" || movements[0].Delta != 6 ||
+		movements[1].Reason != "order_created" || movements[1].Delta != -6 {
+		t.Fatalf("expected one stock change per operation and SKU: %+v", movements)
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -29,6 +30,16 @@ type OrderInput struct {
 	Items    []ItemInput `json:"items" binding:"required,min=1,max=50,dive"`
 }
 
+type orderLineInput struct {
+	ItemInput
+	UnitPriceCents *int64 `json:"unit_price_cents,omitempty"`
+}
+
+type orderDraft struct {
+	Customer string           `json:"customer"`
+	Items    []orderLineInput `json:"items"`
+}
+
 type OrderItem struct {
 	SKUID          int64 `json:"sku_id"`
 	Quantity       int64 `json:"quantity"`
@@ -46,19 +57,47 @@ type Order struct {
 var ErrInvalidOrder = errors.New("customer and items are required, with one entry per SKU and quantities between 1 and 1000000")
 
 func (s *Store) CreateOrder(ctx context.Context, tenantID int64, key string, input OrderInput) (Order, bool, error) {
+	draft := orderDraft{Customer: input.Customer, Items: make([]orderLineInput, len(input.Items))}
+	for i, item := range input.Items {
+		draft.Items[i].ItemInput = item
+	}
+	return s.createOrder(ctx, tenantID, key, draft)
+}
+
+func compareOrderLines(a, b orderLineInput) int {
+	if bySKU := cmp.Compare(a.SKUID, b.SKUID); bySKU != 0 {
+		return bySKU
+	}
+	switch {
+	case a.UnitPriceCents == nil && b.UnitPriceCents == nil:
+		return 0
+	case a.UnitPriceCents == nil:
+		return -1
+	case b.UnitPriceCents == nil:
+		return 1
+	default:
+		return cmp.Compare(*a.UnitPriceCents, *b.UnitPriceCents)
+	}
+}
+
+func (s *Store) createOrder(ctx context.Context, tenantID int64, key string, input orderDraft) (Order, bool, error) {
 	input.Customer = strings.TrimSpace(input.Customer)
 	if input.Customer == "" || len(input.Items) == 0 || len(input.Items) > 50 {
 		return Order{}, false, ErrInvalidOrder
 	}
-	input.Items = slices.Clone(input.Items)
 	// Use the same SKU lock order for creation and cancellation.
-	slices.SortFunc(input.Items, func(a, b ItemInput) int { return cmp.Compare(a.SKUID, b.SKUID) })
+	slices.SortFunc(input.Items, compareOrderLines)
+	quantities := make(map[int64]int64, len(input.Items))
 	for i, item := range input.Items {
+		quantities[item.SKUID] += item.Quantity
 		if item.SKUID <= 0 || item.Quantity <= 0 || item.Quantity > 1000000 ||
-			(i > 0 && item.SKUID == input.Items[i-1].SKUID) {
+			quantities[item.SKUID] > 1000000 ||
+			(item.UnitPriceCents != nil && (*item.UnitPriceCents < 0 || *item.UnitPriceCents > 1000000000)) ||
+			(i > 0 && compareOrderLines(input.Items[i-1], item) == 0) {
 			return Order{}, false, ErrInvalidOrder
 		}
 	}
+	// With no price overrides, the JSON matches the earlier request hashes.
 	payload, err := json.Marshal(input)
 	if err != nil {
 		return Order{}, false, err
@@ -96,20 +135,34 @@ func (s *Store) CreateOrder(ctx context.Context, tenantID int64, key string, inp
 		return Order{}, false, err
 	}
 
-	for _, item := range input.Items {
-		_, price, err := changeStock(ctx, tx, tenantID, item.SKUID, -item.Quantity, true)
+	for i := 0; i < len(input.Items); {
+		skuID := input.Items[i].SKUID
+		quantity := quantities[skuID]
+		_, catalogPrice, err := changeStock(ctx, tx, tenantID, skuID, -quantity, true)
 		if err != nil {
 			return Order{}, false, err
 		}
-		if _, err := tx.ExecContext(ctx, `
+		byPrice := make(map[int64]int64)
+		for ; i < len(input.Items) && input.Items[i].SKUID == skuID; i++ {
+			item := input.Items[i]
+			price := catalogPrice
+			if item.UnitPriceCents != nil {
+				price = *item.UnitPriceCents
+			}
+			byPrice[price] += item.Quantity
+		}
+		for _, price := range slices.Sorted(maps.Keys(byPrice)) {
+			lineQuantity := byPrice[price]
+			if _, err := tx.ExecContext(ctx, `
             INSERT INTO order_items (tenant_id, order_id, sku_id, quantity, unit_price_cents)
-            VALUES ($1, $2, $3, $4, $5)`, tenantID, order.ID, item.SKUID, item.Quantity, price); err != nil {
+				VALUES ($1, $2, $3, $4, $5)`, tenantID, order.ID, skuID, lineQuantity, price); err != nil {
+				return Order{}, false, err
+			}
+			order.Items = append(order.Items, OrderItem{SKUID: skuID, Quantity: lineQuantity, UnitPriceCents: price})
+		}
+		if err := recordMovement(ctx, tx, tenantID, skuID, &order.ID, -quantity, "order_created"); err != nil {
 			return Order{}, false, err
 		}
-		if err := recordMovement(ctx, tx, tenantID, item.SKUID, &order.ID, -item.Quantity, "order_created"); err != nil {
-			return Order{}, false, err
-		}
-		order.Items = append(order.Items, OrderItem{item.SKUID, item.Quantity, price})
 	}
 	if err := tx.Commit(); err != nil {
 		return Order{}, false, err
@@ -171,7 +224,7 @@ func getOrder(ctx context.Context, tx *sql.Tx, tenantID, id int64, lock bool) (O
 
 	rows, err := tx.QueryContext(ctx, `
         SELECT sku_id, quantity, unit_price_cents FROM order_items
-        WHERE tenant_id = $1 AND order_id = $2 ORDER BY sku_id`, tenantID, id)
+		WHERE tenant_id = $1 AND order_id = $2 ORDER BY sku_id, unit_price_cents`, tenantID, id)
 	if err != nil {
 		return Order{}, err
 	}
@@ -208,11 +261,16 @@ func (s *Store) TransitionOrder(ctx context.Context, tenantID, id int64, target 
 	}
 
 	if target == Cancelled {
-		for _, item := range order.Items {
-			if _, _, err := changeStock(ctx, tx, tenantID, item.SKUID, item.Quantity, false); err != nil {
+		for i := 0; i < len(order.Items); {
+			skuID := order.Items[i].SKUID
+			quantity := int64(0)
+			for ; i < len(order.Items) && order.Items[i].SKUID == skuID; i++ {
+				quantity += order.Items[i].Quantity
+			}
+			if _, _, err := changeStock(ctx, tx, tenantID, skuID, quantity, false); err != nil {
 				return Order{}, err
 			}
-			if err := recordMovement(ctx, tx, tenantID, item.SKUID, &order.ID, item.Quantity, "order_cancelled"); err != nil {
+			if err := recordMovement(ctx, tx, tenantID, skuID, &order.ID, quantity, "order_cancelled"); err != nil {
 				return Order{}, err
 			}
 		}

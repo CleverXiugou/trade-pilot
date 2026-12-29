@@ -428,6 +428,62 @@ paths:
         '400': {$ref: '#/components/responses/BadRequest'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+  /api/v1/skus/batch-adjustments:
+    post:
+      summary: 批量调整库存（管理员）
+      description: 单事务处理全部 SKU，并写入库存流水。同一商家使用同一幂等键重试相同内容时返回原结果；任一 SKU 不存在、库存不足或内容无效时全部回滚。
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: {type: string, minLength: 1, maxLength: 128}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason, items]
+              properties:
+                reason: {type: string, maxLength: 120, example: 盘点修正}
+                items:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  items:
+                    type: object
+                    required: [sku_id, delta]
+                    properties:
+                      sku_id: {type: integer, format: int64, minimum: 1}
+                      delta: {type: integer, format: int64, minimum: -1000000, maximum: 1000000, description: 不可为零}
+            example:
+              reason: 盘点修正
+              items:
+                - {sku_id: 1, delta: 5}
+                - {sku_id: 2, delta: -2}
+      responses:
+        '200':
+          description: 调整完成，按 SKU ID 返回本次提交后的库存
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [sku_id, delta, stock]
+                      properties:
+                        sku_id: {type: integer, format: int64}
+                        delta: {type: integer, format: int64}
+                        stock: {type: integer, format: int64}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {description: 库存不足或幂等键与原请求不匹配}
   /api/v1/skus/{id}/adjustments:
     parameters:
       - $ref: '#/components/parameters/ID'
@@ -559,6 +615,47 @@ paths:
         '200': {$ref: '#/components/responses/OrderResult'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {description: 订单已发货}
+  /api/v1/notifications/batch:
+    post:
+      summary: 批量补发已发货订单的缺失通知
+      description: 仅支持本店已发货订单。未生成通知的事件重新进入现有异步队列，已生成通知的订单不重复发送。任一订单不合法时全部拒绝。此接口不直接发送短信或邮件。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [order_ids]
+              properties:
+                order_ids:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  uniqueItems: true
+                  items: {type: integer, format: int64, minimum: 1}
+            example: {order_ids: [1, 2]}
+      responses:
+        '202':
+          description: 请求已受理，queued 表示等待后台生成通知，already_recorded 表示通知已存在
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [order_id, status]
+                      properties:
+                        order_id: {type: integer, format: int64}
+                        status: {type: string, enum: [queued, already_recorded]}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {description: 选中的订单尚未发货或已取消}
   /api/v1/notifications:
     get:
       summary: 查询当前商家的发货通知
@@ -592,6 +689,9 @@ paths:
               schema: {type: array, items: {$ref: '#/components/schemas/ImportSummary'}}
     post:
       summary: 提交待异步处理的 CSV
+      description: |
+        必填列为 external_order_no、customer、sku_code、quantity。product_name 可用于人工核对；unit_price 可填渠道成交单价（元，最多两位小数），留空时使用处理订单时的商品标价。
+        同一订单内，按商品编码和单价合并明细。每个文件最多 1000 行，每笔订单合并后最多 50 条明细。
       parameters:
         - name: source
           in: query

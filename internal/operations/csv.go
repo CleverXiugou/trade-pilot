@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -41,8 +40,22 @@ func ReadOrdersCSV(input io.Reader) ([]store.ImportOrder, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read CSV header: %w", err)
 	}
-	if !slices.Equal(header, []string{"external_order_no", "customer", "sku_code", "quantity"}) {
-		return nil, errors.New("expected CSV header: external_order_no,customer,sku_code,quantity")
+	columns := make(map[string]int, len(header))
+	for index, name := range header {
+		switch name {
+		case "external_order_no", "customer", "sku_code", "quantity", "product_name", "unit_price":
+		default:
+			return nil, fmt.Errorf("unexpected CSV column %q", name)
+		}
+		if _, exists := columns[name]; exists {
+			return nil, fmt.Errorf("duplicate CSV column %q", name)
+		}
+		columns[name] = index
+	}
+	for _, name := range []string{"external_order_no", "customer", "sku_code", "quantity"} {
+		if _, exists := columns[name]; !exists {
+			return nil, fmt.Errorf("missing required CSV column %q", name)
+		}
 	}
 
 	orders := make([]store.ImportOrder, 0)
@@ -59,8 +72,10 @@ func ReadOrdersCSV(input io.Reader) ([]store.ImportOrder, error) {
 			return nil, errors.New("CSV may contain at most 1000 item rows")
 		}
 		line, _ := reader.FieldPos(0)
-		number, customer, code := strings.TrimSpace(row[0]), strings.TrimSpace(row[1]), strings.TrimSpace(row[2])
-		quantity, err := strconv.ParseInt(strings.TrimSpace(row[3]), 10, 64)
+		number := strings.TrimSpace(row[columns["external_order_no"]])
+		customer := strings.TrimSpace(row[columns["customer"]])
+		code := strings.TrimSpace(row[columns["sku_code"]])
+		quantity, err := strconv.ParseInt(strings.TrimSpace(row[columns["quantity"]]), 10, 64)
 		switch {
 		case !validText(number, 80):
 			return nil, fmt.Errorf("CSV line %d: external_order_no must contain 1 to 80 characters", line)
@@ -70,6 +85,19 @@ func ReadOrdersCSV(input io.Reader) ([]store.ImportOrder, error) {
 			return nil, fmt.Errorf("CSV line %d: sku_code must contain 1 to 80 characters", line)
 		case err != nil || quantity < 1 || quantity > 1000000:
 			return nil, fmt.Errorf("CSV line %d: quantity must be an integer between 1 and 1000000", line)
+		}
+		if column, exists := columns["product_name"]; exists {
+			if name := strings.TrimSpace(row[column]); name != "" && !validText(name, 120) {
+				return nil, fmt.Errorf("CSV line %d: product_name must contain at most 120 characters and no NUL", line)
+			}
+		}
+		var price *int64
+		if column, exists := columns["unit_price"]; exists && strings.TrimSpace(row[column]) != "" {
+			cents, valid := parseUnitPrice(strings.TrimSpace(row[column]))
+			if !valid {
+				return nil, fmt.Errorf("CSV line %d: unit_price must be between 0 and 10000000.00 with at most two decimal places", line)
+			}
+			price = &cents
 		}
 
 		index, exists := byNumber[number]
@@ -83,23 +111,63 @@ func ReadOrdersCSV(input io.Reader) ([]store.ImportOrder, error) {
 			return nil, fmt.Errorf("CSV line %d: customer differs for order %q", line, number)
 		}
 
-		existing := slices.IndexFunc(order.Items, func(item store.ImportItem) bool { return item.Code == code })
+		existing := -1
+		total := quantity
+		for index, item := range order.Items {
+			if item.Code == code {
+				total += item.Quantity
+				if sameUnitPrice(item.UnitPriceCents, price) {
+					existing = index
+				}
+			}
+		}
+		if total > 1000000 {
+			return nil, fmt.Errorf("CSV line %d: total quantity for SKU %q exceeds 1000000", line, code)
+		}
 		if existing >= 0 {
 			order.Items[existing].Quantity += quantity
-			if order.Items[existing].Quantity > 1000000 {
-				return nil, fmt.Errorf("CSV line %d: total quantity for SKU %q exceeds 1000000", line, code)
-			}
 			continue
 		}
 		if len(order.Items) == 50 {
-			return nil, fmt.Errorf("CSV line %d: an order may contain at most 50 SKUs", line)
+			return nil, fmt.Errorf("CSV line %d: an order may contain at most 50 item lines after merging", line)
 		}
-		order.Items = append(order.Items, store.ImportItem{Code: code, Quantity: quantity})
+		order.Items = append(order.Items, store.ImportItem{Code: code, Quantity: quantity, UnitPriceCents: price})
 	}
 	if len(orders) == 0 {
 		return nil, errors.New("CSV must contain at least one order")
 	}
 	return orders, nil
+}
+
+func sameUnitPrice(a, b *int64) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// CSV prices are in yuan. Parse the two parts as integers to keep cents exact.
+func parseUnitPrice(value string) (int64, bool) {
+	yuanText, fraction, hasDecimal := strings.Cut(value, ".")
+	yuan, err := strconv.ParseUint(yuanText, 10, 64)
+	if err != nil || yuan > 10000000 {
+		return 0, false
+	}
+	cents := yuan * 100
+	if hasDecimal {
+		if len(fraction) < 1 || len(fraction) > 2 {
+			return 0, false
+		}
+		part, err := strconv.ParseUint(fraction, 10, 64)
+		if err != nil {
+			return 0, false
+		}
+		if len(fraction) == 1 {
+			part *= 10
+		}
+		cents += part
+	}
+	return int64(cents), cents <= 1000000000
 }
 
 func validText(value string, maximum int) bool {

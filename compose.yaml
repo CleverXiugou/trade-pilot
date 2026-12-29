@@ -15,6 +15,8 @@ services:
       - ./db/004_accounts.sql:/docker-entrypoint-initdb.d/04-accounts.sql:ro
       - ./db/005_shop_team.sql:/docker-entrypoint-initdb.d/05-shop-team.sql:ro
       - ./db/006_catalog_lifecycle.sql:/docker-entrypoint-initdb.d/06-catalog-lifecycle.sql:ro
+      - ./db/007_batch_operations.sql:/docker-entrypoint-initdb.d/07-batch-operations.sql:ro
+      - ./db/008_order_item_prices.sql:/docker-entrypoint-initdb.d/08-order-item-prices.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U tradepilot -d tradepilot"]
       interval: 2s

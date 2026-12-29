@@ -36,25 +36,42 @@ import { mountAccountViews } from './account-views.js';
     'invalid request body': '请检查必填字段、长度和数量范围。'
   };
   const money = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' });
+  const orderCount = new Intl.NumberFormat('zh-CN');
   const date = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium' });
   const loginForm = $('#login-form');
   const orderForm = $('#order-form');
+  const importDialog = $('#import-dialog');
+  const importForm = $('#import-form');
+  const importPicker = importForm.elements.file;
+  const importSubmit = $('button[type="submit"]', importForm);
+  const importClose = $('[data-close-dialog]', importDialog);
+  const importRecords = $('#open-import-records');
   const itemRows = $('#order-items');
   const purchaseRows = $('#purchase-items');
   const catalogDialog = $('#catalog-dialog');
   const catalogForm = $('#catalog-form');
   const catalogSearch = $('#catalog-search');
+  const stockDialog = $('#stock-dialog');
   const stockForm = $('#stock-form');
+  const stockFields = $('#stock-fields');
+  const stockQuantity = $('#stock-quantity');
+  const stockError = $('#stock-error');
   const sessionKey = 'tradepilot-demo-session';
 
   let session = null;
   let activeView = 'inventory';
+  let orderStatus = '';
+  let selectedMovement = 0;
+  let adjustingStockItem = null;
   let refreshVersion = 0;
   let products = [];
   let skus = [];
   let orderDraft = null;
   let receiptDraft = null;
   let selectedImport = null;
+  let importUploads = [];
+  let importStartedAt = null;
+  let importRun = null;
   let selectedPurchase = null;
   let catalogRows = [];
   let editingCatalogItem = null;
@@ -134,6 +151,8 @@ import { mountAccountViews } from './account-views.js';
     sessionStorage.removeItem(sessionKey);
     accountViews.reset();
     if (catalogDialog.open) catalogDialog.close();
+    if (stockDialog.open) stockDialog.close();
+    for (const dialog of $$('.operation-dialog[open]')) dialog.close();
     showAuth('login');
     loginForm.elements.password.value = '';
     loginForm.elements.password.focus();
@@ -146,7 +165,15 @@ import { mountAccountViews } from './account-views.js';
     orderDraft = null;
     receiptDraft = null;
     selectedImport = null;
+    importUploads = [];
+    importStartedAt = null;
+    importRun = null;
+    delete importDialog.dataset.saving;
     selectedPurchase = null;
+    selectedMovement = 0;
+    orderStatus = '';
+    adjustingStockItem = null;
+    syncOrderFilters();
     catalogRows = [];
     editingCatalogItem = null;
     catalogPage.after = 0;
@@ -158,19 +185,23 @@ import { mountAccountViews } from './account-views.js';
       page.last = 0;
     }
     for (const form of $$('#workspace form')) form.reset();
+    renderImportUploads();
     $('#shop-profile-form fieldset').disabled = true;
     itemRows.replaceChildren();
     addItem();
     purchaseRows.replaceChildren();
     addPurchaseItem();
     $('#sku-table').replaceChildren();
-    $('#stock-table').replaceChildren();
+    $('#movement-sku').replaceChildren();
+    $('#movement-details').replaceChildren();
+    $('#order-details').replaceChildren();
     $('#order-table').replaceChildren();
     $('#notification-table').replaceChildren();
     $('#reminder-table').replaceChildren();
     $('#import-table').replaceChildren();
     $('#purchase-table').replaceChildren();
     $('#import-details').hidden = true;
+    $('#import-run').hidden = true;
     $('#receipt-form').hidden = true;
     const platform = session.role === 'platform_admin';
     history.replaceState(null, '', platform ? '/platform' : '/app');
@@ -180,7 +211,7 @@ import { mountAccountViews } from './account-views.js';
     $('#merchant-nav').hidden = platform;
     $('#platform-nav').hidden = !platform;
     $('#open-catalog').hidden = session.role !== 'admin';
-    $('#stock-nav').hidden = session.role !== 'admin';
+    $('#system-nav').hidden = session.role !== 'admin';
     $('#purchase-nav').hidden = session.role !== 'admin';
     $('#team-nav').hidden = session.role !== 'admin';
     $('#shop-profile-nav').hidden = session.role !== 'admin';
@@ -284,25 +315,79 @@ import { mountAccountViews } from './account-views.js';
     }, message => feedback($('#invite-message'), message, true));
   });
 
-  function showView(name) {
+  function viewGroup(name) {
+    if (['inventory', 'stock-movements'].includes(name)) return 'inventory';
+    if (['orders', 'imports', 'notifications'].includes(name)) return 'orders';
+    return name;
+  }
+
+  function showView(name, refresh = true) {
     activeView = name;
+    const group = viewGroup(name);
     if (name === 'shop-profile') $('#shop-profile-form fieldset').disabled = true;
+    $('#inventory-heading').hidden = group !== 'inventory';
+    $('#orders-heading').hidden = group !== 'orders';
     for (const panel of $$('.view')) panel.hidden = panel.id !== name;
-    for (const button of $$('[data-view]')) {
-      if (button.dataset.view === name) button.setAttribute('aria-current', 'page');
+    for (const button of $$('[data-view], [data-tab]')) {
+      const current = button.dataset.view ? button.dataset.view === group : button.dataset.tab === name;
+      if (current) button.setAttribute('aria-current', 'page');
       else button.removeAttribute('aria-current');
     }
     $('#order-details').hidden = true;
-    $('#movement-details').hidden = true;
-    loadView();
+    if (refresh) loadView();
   }
 
-  for (const button of $$('[data-view]')) {
+  for (const button of $$('[data-view], [data-tab]')) {
     button.addEventListener('click', () => {
       tell('');
-      showView(button.dataset.view);
+      showView(button.dataset.view || button.dataset.tab);
     });
   }
+
+  function syncOrderFilters() {
+    for (const button of $$('[data-order-status]')) {
+      button.setAttribute('aria-pressed', String(button.dataset.orderStatus === orderStatus));
+    }
+  }
+
+  for (const button of $$('[data-order-status]')) {
+    button.addEventListener('click', () => {
+      if (orderStatus === button.dataset.orderStatus) return;
+      orderStatus = button.dataset.orderStatus;
+      pages.orders.before = 0;
+      $('#order-details').hidden = true;
+      syncOrderFilters();
+      loadView(button);
+    });
+  }
+
+  $('#movement-sku').addEventListener('change', event => {
+    selectedMovement = Number(event.currentTarget.value);
+    $('#movement-details').innerHTML = '<p class="empty" role="status">加载中…</p>';
+    loadView();
+  });
+
+  $('#open-order').addEventListener('click', event => {
+    const owner = session;
+    run(event.currentTarget, async () => {
+      const catalog = await entireCatalog('/skus', owner);
+      if (owner !== session || viewGroup(activeView) !== 'orders') return;
+      skus = catalog;
+      updateSKUChoices();
+      feedback($('#order-dialog-error'), '');
+      $('#order-dialog').showModal();
+    });
+  });
+  $('#open-import').addEventListener('click', () => {
+    feedback($('#import-dialog-error'), '');
+    importDialog.showModal();
+  });
+  for (const dialog of $$('.operation-dialog')) {
+    dialog.addEventListener('cancel', event => {
+      if (dialog.dataset.saving === 'true') event.preventDefault();
+    });
+  }
+
   for (const button of $$('[data-refresh]')) {
     button.addEventListener('click', () => loadView(button));
   }
@@ -370,13 +455,25 @@ import { mountAccountViews } from './account-views.js';
       return;
     }
     if (view === 'imports') {
-      const [batches, detail] = await Promise.all([
-        api(`/imports?before_id=${pages.imports.before}`),
-        selectedImport ? api(`/imports/${selectedImport}`) : null
-      ]);
-      if (relevant()) {
+      const run = importRun;
+      let activeBatches = false;
+      try {
+        const [batches, detail] = await Promise.all([
+          api(`/imports?before_id=${pages.imports.before}`),
+          selectedImport ? api(`/imports/${selectedImport}`) : null
+        ]);
+        if (!relevant()) return;
+        activeBatches = batches.some(importPending) || Boolean(detail && importPending(detail));
         renderImports(batches, detail);
-        if (batches.some(batch => batch.queued || batch.processing) || detail?.queued || detail?.processing) {
+        if (run && run.finishedAt === null) {
+          const updates = await readImportRunProgress(run, batches, detail, relevant);
+          if (!relevant()) return;
+          for (const batch of updates) run.batches.set(batch.id, batch);
+          if (![...run.batches.values()].some(importPending)) run.finishedAt = performance.now();
+        }
+        renderImportRun();
+      } finally {
+        if (relevant() && (activeBatches || (run && run.finishedAt === null))) {
           importTimer = setTimeout(() => loadView(), 1000);
         }
       }
@@ -395,7 +492,7 @@ import { mountAccountViews } from './account-views.js';
     }
     if (view === 'orders') {
       const [orders, catalog] = await Promise.all([
-        api(`/orders?before_id=${pages.orders.before}`), entireCatalog('/skus', owner)
+        api(`/orders?before_id=${pages.orders.before}&status=${orderStatus}`), entireCatalog('/skus', owner)
       ]);
       if (relevant()) {
         skus = catalog;
@@ -405,14 +502,26 @@ import { mountAccountViews } from './account-views.js';
       return;
     }
 
-    const [productRows, skuRows] = await Promise.all([
-      entireCatalog('/products', owner), entireCatalog('/skus', owner)
-    ]);
-    if (relevant()) {
-      products = productRows;
-      skus = skuRows;
-      renderStockAdjustments();
-      updateSKUChoices();
+    if (view === 'stock-movements') {
+      $('#movement-details').innerHTML = '<p class="empty" role="status">加载中…</p>';
+      const [productRows, skuRows] = await Promise.all([
+        entireCatalog('/products', owner), entireCatalog('/skus', owner)
+      ]);
+      if (!relevant()) return;
+      const names = new Map(productRows.map(product => [product.id, product.name]));
+      const choice = $('#movement-sku');
+      fillSelect(choice, '选择商品', skuRows, item => `${names.get(item.product_id) || item.code} · ${item.code}`);
+      if (selectedMovement && !skuRows.some(item => item.id === selectedMovement)) selectedMovement = 0;
+      choice.value = selectedMovement ? String(selectedMovement) : '';
+      const item = skuRows.find(row => row.id === selectedMovement);
+      const panel = $('#movement-details');
+      if (!item) {
+        panel.innerHTML = `<p class="empty">${skuRows.length ? '请选择商品查看库存流水。' : '暂无商品。'}</p>`;
+        return;
+      }
+      panel.innerHTML = '<p class="empty" role="status">加载中…</p>';
+      const movements = await api(`/skus/${item.id}/movements`);
+      if (relevant()) renderMovements(item, movements);
     }
   }
 
@@ -433,8 +542,6 @@ import { mountAccountViews } from './account-views.js';
     for (const select of $$('#purchase-items select')) {
       fillSelect(select, '选择商品编码', skus, sku => `${sku.code}（可用 ${sku.stock} / 安全 ${sku.safety_stock}）`);
     }
-    fillSelect(stockForm.elements.sku, '选择商品编码', skus, sku => sku.code);
-    updateStockBalance();
   }
 
   function renderInventory(page) {
@@ -443,11 +550,11 @@ import { mountAccountViews } from './account-views.js';
     $('#catalog-pages').hidden = !catalogPage.previous.length && !catalogPage.next;
     $('#catalog-previous').hidden = !catalogPage.previous.length;
     $('#catalog-next').hidden = !catalogPage.next;
-    $('#movement-details').hidden = true;
 
     const searchable = catalogSearch.elements.query.value.trim() || catalogSearch.elements.status.value;
     $('#sku-table').innerHTML = catalogRows.map(item => {
       const actions = session.role === 'admin' ? `
+        <button class="secondary" type="button" data-adjust-item="${item.id}">调整库存</button>
         <button class="secondary" type="button" data-catalog-action="edit" data-catalog-id="${item.id}">编辑</button>
         <button class="secondary" type="button" data-catalog-action="status" data-catalog-id="${item.id}">${item.enabled ? '停用' : '启用'}</button>
         ${item.unused ? `<button class="secondary danger-action" type="button" data-catalog-action="delete" data-catalog-id="${item.id}">删除</button>` : ''}` : '';
@@ -482,19 +589,35 @@ import { mountAccountViews } from './account-views.js';
     loadView(event.currentTarget);
   });
 
-  function renderStockAdjustments() {
-    const productNames = new Map(products.map(product => [product.id, product.name]));
-    $('#stock-table').innerHTML = skus.map(item => `<tr>
-      <td><strong>${escapeHTML(productNames.get(item.product_id) || item.product_id)}</strong></td>
-      <td>${escapeHTML(item.code)}</td><td>${item.stock}</td>
-      <td><button type="button" class="secondary" data-adjust-item="${item.id}">调整</button></td>
-    </tr>`).join('') || empty(4, '暂无商品，请在商品与库存页面建档。');
+  function renderMovements(sku, movements) {
+    const rows = movements.map(item => {
+      const reason = { opening_stock: '期初入库', order_created: '下单扣减', order_cancelled: '取消回补',
+        purchase_received: `采购收货 #${item.purchase_receipt_id}` }[item.reason] ||
+        item.reason.replace(/^manual: /, '');
+      const delta = item.delta > 0 ? `+${item.delta}` : item.delta;
+      return `<tr><td class="${item.delta > 0 ? 'movement-positive' : 'movement-negative'}">${delta}</td><td>${escapeHTML(reason)}</td><td>${date.format(new Date(item.created_at))}</td></tr>`;
+    }).join('');
+    $('#movement-details').innerHTML = `<div class="scroll"><table><thead><tr><th>库存变化</th><th>原因</th><th>时间</th></tr></thead>
+      <tbody>${rows || empty(3, '暂无库存流水。')}</tbody></table></div>`;
   }
 
-  function updateStockBalance() {
-    const item = skus.find(item => String(item.id) === stockForm.elements.sku.value);
-    $('#stock-on-hand').textContent = item ? item.stock : '';
-    $('.stock-balance', stockForm).hidden = !item;
+  function updateStockPreview(item) {
+    const value = stockQuantity.value;
+    const quantity = Number(value);
+    const decrease = stockForm.elements.direction.value === 'decrease';
+    let message = '';
+    if (value && (!/^\d+$/.test(value) || quantity < 1 || quantity > 1000000)) {
+      message = '请输入 1 到 1,000,000 的整数。';
+    } else if (decrease && quantity > item.stock) {
+      message = `当前库存为 ${item.stock} 件，减少数量不能超过库存。`;
+    }
+    stockQuantity.setCustomValidity(message);
+    stockQuantity.setAttribute('aria-invalid', String(Boolean(message)));
+    feedback($('#stock-quantity-error'), message);
+    const delta = decrease ? -quantity : quantity;
+    $('#stock-on-hand').textContent = item.stock;
+    $('#stock-after').value = value && !message ? item.stock + delta : '—';
+    return delta;
   }
 
   function renderPage(kind, result, prefix) {
@@ -553,15 +676,35 @@ import { mountAccountViews } from './account-views.js';
       event.preventDefault();
       const form = event.currentTarget;
       const owner = session;
+      const dialog = form.closest('.operation-dialog');
+      if (dialog?.dataset.saving === 'true') return;
+      const error = dialog && $(`#${dialog.id}-error`);
+      const close = dialog && $('[data-close-dialog]', dialog);
       run(event.submitter, async () => {
         tell('');
-        const message = await submit(new FormData(form), form);
-        if (owner === session) {
-          tell(message);
-          await refreshView();
+        if (dialog) {
+          dialog.dataset.saving = 'true';
+          close.disabled = true;
+          feedback(error, '');
+        }
+        try {
+          const message = await submit(new FormData(form), form);
+          if (owner === session) {
+            if (dialog?.open) dialog.close();
+            tell(message);
+            await refreshView();
+          }
+        } finally {
+          if (dialog) {
+            dialog.dataset.saving = 'false';
+            close.disabled = false;
+          }
         }
       }, message => {
-        if (owner === session) tell(message, true);
+        if (owner === session) {
+          if (dialog?.open) feedback(error, message, true);
+          else tell(message, true);
+        }
       });
     });
   }
@@ -626,7 +769,7 @@ import { mountAccountViews } from './account-views.js';
     const owner = session;
     run(event.currentTarget, async () => {
       const catalogProducts = await entireCatalog('/products', owner);
-      if (owner !== session || activeView !== 'inventory') return;
+      if (owner !== session || viewGroup(activeView) !== 'inventory') return;
       products = catalogProducts;
       openCatalogForm();
     });
@@ -664,23 +807,65 @@ import { mountAccountViews } from './account-views.js';
     });
   });
 
-  stockForm.elements.sku.addEventListener('change', updateStockBalance);
-  $('#stock-table').addEventListener('click', event => {
-    const button = event.target.closest('[data-adjust-item]');
-    if (!button) return;
-    stockForm.elements.sku.value = button.dataset.adjustItem;
-    updateStockBalance();
-    stockForm.elements.delta.focus();
+  function openStockForm(item) {
+    if (session.role !== 'admin') return;
+    adjustingStockItem = item;
+    $('#stock-item-name').textContent = item.name || item.code;
+    $('#stock-item-code').textContent = item.code;
+    stockForm.reset();
+    feedback(stockError, '');
+    updateStockPreview(item);
+    stockDialog.showModal();
+  }
+  for (const button of $$('[data-close-stock]', stockDialog)) {
+    button.addEventListener('click', () => {
+      if (!stockFields.disabled) stockDialog.close();
+    });
+  }
+  stockDialog.addEventListener('cancel', event => {
+    if (stockFields.disabled) event.preventDefault();
   });
-  onSubmit('#stock-form', async fields => {
-    const delta = Number(fields.get('delta'));
-    if (delta === 0) throw new Error('库存变化量必须是非零整数。');
-    const result = await api(`/skus/${Number(fields.get('sku'))}/adjustments`, { method: 'POST',
-      data: { delta, reason: fields.get('reason').trim() } });
-    $('#movement-details').hidden = true;
-    stockForm.elements.delta.value = '';
-    stockForm.elements.reason.value = '';
-    return `库存已调整，当前可用库存 ${result.stock} 件。`;
+  stockForm.addEventListener('input', event => {
+    feedback(stockError, '');
+    if (event.target.name === 'reason') return;
+    const item = adjustingStockItem;
+    if (item) updateStockPreview(item);
+  });
+  stockForm.addEventListener('submit', event => {
+    event.preventDefault();
+    if (stockFields.disabled) return;
+    const item = adjustingStockItem;
+    if (!item) return;
+    const delta = updateStockPreview(item);
+    if (!stockQuantity.reportValidity()) return;
+    const reason = stockForm.elements.reason.value.trim();
+    if (!reason) {
+      feedback(stockError, errors['adjustment reason required'], true);
+      stockForm.elements.reason.focus();
+      return;
+    }
+    const owner = session;
+    run(event.submitter, async () => {
+      feedback(stockError, '');
+      stockFields.disabled = true;
+      let result;
+      try {
+        result = await api(`/skus/${item.id}/adjustments`, { method: 'POST', data: { delta, reason } });
+      } catch (error) {
+        if (session === owner) feedback(stockError, error.message, true);
+        return;
+      } finally {
+        stockFields.disabled = false;
+      }
+      if (session !== owner) return;
+      stockDialog.close();
+      item.stock = result.stock;
+      tell(`库存已调整，当前可用库存 ${result.stock} 件。`);
+      await refreshView();
+      if (activeView === 'inventory' && document.activeElement === document.body) {
+        $(`#sku-table [data-adjust-item="${item.id}"]`)?.focus();
+      }
+    });
   });
   onSubmit('#order-form', async (fields, form) => {
     const items = $$('.order-item', itemRows).map(row => ({
@@ -700,11 +885,20 @@ import { mountAccountViews } from './account-views.js';
       itemRows.replaceChildren();
       addItem();
       pages.orders.before = 0;
+      orderStatus = '';
+      syncOrderFilters();
+      showView('orders', false);
     }
     return `订单 #${order.id} 已创建，库存已扣减。`;
   });
 
   $('#sku-table').addEventListener('click', event => {
+    const adjust = event.target.closest('[data-adjust-item]');
+    if (adjust) {
+      const item = catalogRows.find(row => row.id === Number(adjust.dataset.adjustItem));
+      if (item) openStockForm(item);
+      return;
+    }
     const action = event.target.closest('[data-catalog-action]');
     if (action) {
       const item = catalogRows.find(row => String(row.id) === action.dataset.catalogId);
@@ -734,25 +928,10 @@ import { mountAccountViews } from './account-views.js';
       return;
     }
     const button = event.target.closest('[data-movements]');
-    if (!button) return;
-    const owner = session;
-    run(button, async () => {
-      const movements = await api(`/skus/${button.dataset.movements}/movements`);
-      if (owner !== session || activeView !== 'inventory') return;
-      const panel = $('#movement-details');
-      const sku = catalogRows.find(item => String(item.id) === button.dataset.movements);
-      const rows = movements.map(item => {
-        const reason = { opening_stock: '期初入库', order_created: '下单扣减', order_cancelled: '取消回补',
-          purchase_received: `采购收货 #${item.purchase_receipt_id}` }[item.reason] ||
-          item.reason.replace(/^manual: /, '');
-        const delta = item.delta > 0 ? `+${item.delta}` : item.delta;
-        return `<tr><td>${delta}</td><td>${escapeHTML(reason)}</td><td>${date.format(new Date(item.created_at))}</td></tr>`;
-      }).join('');
-      panel.innerHTML = `<h2>${escapeHTML(sku?.code || '')} · 库存流水</h2>
-        <div class="scroll"><table><thead><tr><th>库存变化</th><th>原因</th><th>时间</th></tr></thead>
-        <tbody>${rows || empty(3, '暂无库存流水。')}</tbody></table></div>`;
-      panel.hidden = false;
-    });
+    if (button) {
+      selectedMovement = Number(button.dataset.movements);
+      showView('stock-movements');
+    }
   });
 
   $('#order-table').addEventListener('click', event => {
@@ -803,6 +982,48 @@ import { mountAccountViews } from './account-views.js';
     renderPage('reminders', rows, 'reminder');
   }
 
+  function importPending(batch) {
+    return batch.succeeded + batch.failed < batch.total;
+  }
+
+  async function readImportRunProgress(run, visibleBatches, detail, relevant) {
+    const available = new Map(visibleBatches.map(batch => [batch.id, batch]));
+    if (detail) available.set(detail.id, detail);
+    const pendingIDs = [...run.batches.values()].filter(importPending).map(batch => batch.id).sort((a, b) => b - a);
+    for (const id of pendingIDs) {
+      if (!relevant()) return [];
+      if (available.has(id)) continue;
+      // Read the summary page containing this batch when it is outside the visible page.
+      const page = await api(`/imports?before_id=${id + 1}`);
+      for (const batch of page) available.set(batch.id, batch);
+      if (!available.has(id)) throw new Error(`暂时无法读取导入批次 #${id} 的进度。`);
+    }
+    return pendingIDs.map(id => available.get(id));
+  }
+
+  function renderImportRun() {
+    $('#import-run').hidden = !importRun;
+    if (!importRun) return;
+    const { startedAt, finishedAt, batches, rejectedFiles } = importRun;
+    const counts = { total: 0, succeeded: 0, failed: 0, queued: 0, processing: 0 };
+    for (const batch of batches.values()) {
+      for (const key of Object.keys(counts)) counts[key] += batch[key];
+    }
+    const processed = counts.succeeded + counts.failed;
+    const elapsed = ((finishedAt ?? performance.now()) - startedAt) / 1000;
+    const progress = $('#import-run-progress');
+    progress.max = counts.total;
+    progress.value = processed;
+    const files = `${batches.size} 份文件已接收`;
+    $('#import-run-files').textContent = rejectedFiles ? `${files} · ${rejectedFiles} 份提交失败` : files;
+    $('#import-run-time').textContent = `${finishedAt === null ? '已用时' : '用时约'} ${elapsed.toFixed(1)} 秒`;
+    const label = finishedAt === null ? '后台处理中' : '订单处理完成';
+    const status = $('#import-run-status');
+    const message = `${label} · 已处理 ${orderCount.format(processed)} / ${orderCount.format(counts.total)} 笔`;
+    if (status.textContent !== message) status.textContent = message;
+    $('#import-run-counts').textContent = `待处理 ${orderCount.format(counts.queued)} · 处理中 ${orderCount.format(counts.processing)} · 成功 ${orderCount.format(counts.succeeded)} · 失败 ${orderCount.format(counts.failed)}`;
+  }
+
   function renderImports(batches, detail) {
     $('#import-table').innerHTML = batches.map(batch => `<tr><td>#${batch.id}</td>
       <td>${escapeHTML(batch.source)}</td><td>${batch.succeeded + batch.failed} / ${batch.total}</td>
@@ -827,16 +1048,106 @@ import { mountAccountViews } from './account-views.js';
     }).join('');
   }
 
-  onSubmit('#import-form', async (fields, form) => {
-    const owner = session;
-    const source = String(fields.get('source')).trim();
-    const batch = await api(`/imports?source=${encodeURIComponent(source)}`, { method: 'POST', file: fields.get('file') });
-    if (owner === session) {
-      form.elements.file.value = '';
-      selectedImport = batch.id;
-      pages.imports.before = 0;
+  function renderImportUploads() {
+    const busy = importDialog.dataset.saving === 'true';
+    const accepted = importUploads.filter(upload => upload.batch).length;
+    const failed = importUploads.filter(upload => upload.error).length;
+    const total = importUploads.length;
+    importPicker.disabled = busy;
+    importForm.elements.source.readOnly = busy || accepted > 0;
+    importClose.disabled = busy;
+    importRecords.hidden = accepted === 0;
+    importRecords.disabled = busy;
+    importSubmit.disabled = busy || accepted === total;
+    importSubmit.hidden = total > 0 && accepted === total;
+    importSubmit.textContent = busy ? '正在提交…' : failed ? '重试失败文件' : '开始导入';
+    $('#import-upload-results').hidden = total === 0;
+    $('#import-upload-status').textContent = busy || accepted || failed
+      ? `已接收 ${accepted} / ${total} 份文件 · 提交失败 ${failed} 份`
+      : `已选择 ${total} 份文件`;
+    $('#import-upload-list').innerHTML = importUploads.map(upload => {
+      const status = upload.batch ? `批次 #${upload.batch.id} · ${upload.batch.total} 笔已入队` :
+        upload.uploading ? '提交中…' : upload.error ? '提交失败' : '待提交';
+      return `<li><div><strong>${escapeHTML(upload.file.name)}</strong><span>${escapeHTML(status)}</span></div>
+        ${upload.error ? `<p>${escapeHTML(upload.error)}</p>` : ''}</li>`;
+    }).join('');
+  }
+
+  function openImportRecords() {
+    const batches = importUploads.filter(upload => upload.batch).map(upload => upload.batch);
+    if (batches.length === 0) return;
+    importDialog.close();
+    if (importRun?.startedAt !== importStartedAt) {
+      importRun = { startedAt: importStartedAt, finishedAt: null, batches: new Map(), rejectedFiles: 0 };
     }
-    return `已提交导入批次 #${batch.id}，共 ${batch.total} 笔订单。`;
+    for (const batch of batches) {
+      if (importRun.batches.has(batch.id)) continue;
+      importRun.batches.set(batch.id, batch);
+      importRun.finishedAt = null;
+    }
+    importRun.rejectedFiles = importUploads.length - batches.length;
+    selectedImport = batches.length === 1 ? batches[0].id : null;
+    pages.imports.before = 0;
+    tell('');
+    renderImportRun();
+    if (batches.length === importUploads.length) {
+      importPicker.value = '';
+      importUploads = [];
+      renderImportUploads();
+    }
+    showView('imports');
+    $('#import-run').focus();
+  }
+
+  importPicker.addEventListener('change', () => {
+    importUploads = Array.from(importPicker.files, file => ({ file }));
+    importStartedAt = null;
+    feedback($('#import-dialog-error'), '');
+    renderImportUploads();
+  });
+  importRecords.addEventListener('click', openImportRecords);
+
+  importForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (!session || importSubmit.disabled) return;
+    const owner = session;
+    const source = importForm.elements.source.value.trim();
+    const formError = $('#import-dialog-error');
+    if (!source) {
+      feedback(formError, '请填写来源渠道。', true);
+      importForm.elements.source.focus();
+      return;
+    }
+    const uploads = importUploads;
+    const path = `/imports?source=${encodeURIComponent(source)}`;
+    importStartedAt ??= performance.now();
+    feedback(formError, '');
+    importDialog.dataset.saving = 'true';
+    try {
+      for (const upload of uploads) {
+        if (upload.batch) continue;
+        upload.error = '';
+        upload.uploading = true;
+        renderImportUploads();
+        try {
+          upload.batch = await api(path, { method: 'POST', file: upload.file });
+        } catch (error) {
+          upload.error = error.message;
+        }
+        upload.uploading = false;
+        if (session !== owner) return;
+      }
+    } finally {
+      if (session === owner) {
+        delete importDialog.dataset.saving;
+        renderImportUploads();
+      }
+    }
+    if (uploads.every(upload => upload.batch)) {
+      openImportRecords();
+    } else {
+      (importSubmit.hidden ? importRecords : importSubmit).focus();
+    }
   });
 
   $('#import-table').addEventListener('click', event => {

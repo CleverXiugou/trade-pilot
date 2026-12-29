@@ -95,6 +95,7 @@ func New(data *store.Store, assistant *agent.Agent, loginRedis *redis.Client) *g
 	api.POST("/skus", requireAdmin, h.createSKU)
 	api.PUT("/skus/:id", requireAdmin, h.updateSKU)
 	api.POST("/skus/:id/adjustments", requireAdmin, h.adjustStock)
+	api.POST("/skus/batch-adjustments", requireAdmin, h.adjustStockBatch)
 	api.GET("/skus/:id/movements", h.listMovements)
 	api.GET("/orders", h.listOrders)
 	api.POST("/orders", h.createOrder)
@@ -102,6 +103,7 @@ func New(data *store.Store, assistant *agent.Agent, loginRedis *redis.Client) *g
 	api.POST("/orders/:id/ship", h.transitionOrder(store.Shipped))
 	api.POST("/orders/:id/cancel", h.transitionOrder(store.Cancelled))
 	api.GET("/notifications", h.listShipmentNotifications)
+	api.POST("/notifications/batch", h.queueShipmentNotifications)
 	api.GET("/reminders", h.listReminders)
 	api.POST("/imports", h.uploadImport)
 	api.GET("/imports", h.listImports)
@@ -190,7 +192,7 @@ func writeError(c *gin.Context, err error) {
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrInvitationInvalid):
 		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 	case errors.Is(err, store.ErrInvalidOrder), errors.Is(err, store.ErrInvalidPurchase), errors.Is(err, store.ErrPasswordLength),
-		errors.Is(err, store.ErrEmployeeName):
+		errors.Is(err, store.ErrEmployeeName), errors.Is(err, store.ErrInvalidStockBatch), errors.Is(err, store.ErrInvalidNotificationBatch):
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 	case errors.Is(err, store.ErrConflict), errors.Is(err, store.ErrInsufficientStock),
 		errors.Is(err, store.ErrInactiveSKU), errors.Is(err, store.ErrCatalogInUse),

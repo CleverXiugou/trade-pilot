@@ -11,8 +11,9 @@ import (
 )
 
 type ImportItem struct {
-	Code     string `json:"sku_code"`
-	Quantity int64  `json:"quantity"`
+	Code           string `json:"sku_code"`
+	Quantity       int64  `json:"quantity"`
+	UnitPriceCents *int64 `json:"unit_price_cents,omitempty"`
 }
 
 type ImportOrder struct {
@@ -219,17 +220,19 @@ func (s *Store) CreateImportedOrder(ctx context.Context, job ImportJob) (Order, 
 	}
 	rows.Close()
 
-	input := OrderInput{Customer: job.Order.Customer}
+	input := orderDraft{Customer: job.Order.Customer, Items: make([]orderLineInput, 0, len(job.Order.Items))}
 	for _, item := range job.Order.Items {
 		id, exists := ids[item.Code]
 		if !exists {
 			return Order{}, fmt.Errorf("SKU %s: %w", item.Code, ErrNotFound)
 		}
-		input.Items = append(input.Items, ItemInput{SKUID: id, Quantity: item.Quantity})
+		input.Items = append(input.Items, orderLineInput{
+			ItemInput: ItemInput{SKUID: id, Quantity: item.Quantity}, UnitPriceCents: item.UnitPriceCents,
+		})
 	}
 
 	// The same external order can arrive in different files or be reclaimed after committing.
 	key := fmt.Sprintf("tradepilot:csv:%x", sha256.Sum256([]byte(job.Source+"\x00"+job.Order.Number)))
-	order, _, err := s.CreateOrder(ctx, job.TenantID, key, input)
+	order, _, err := s.createOrder(ctx, job.TenantID, key, input)
 	return order, err
 }

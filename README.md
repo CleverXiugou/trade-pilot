@@ -34,6 +34,8 @@ docker compose exec -T postgres psql -U tradepilot -d tradepilot -v ON_ERROR_STO
 docker compose exec -T postgres psql -U tradepilot -d tradepilot -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/04-accounts.sql
 docker compose exec -T postgres psql -U tradepilot -d tradepilot -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/05-shop-team.sql
 docker compose exec -T postgres psql -U tradepilot -d tradepilot -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/06-catalog-lifecycle.sql
+Get-Content -Raw -Encoding utf8 db/007_batch_operations.sql | docker compose exec -T postgres psql -U tradepilot -d tradepilot -v ON_ERROR_STOP=1
+Get-Content -Raw -Encoding utf8 db/008_order_item_prices.sql | docker compose exec -T postgres psql -U tradepilot -d tradepilot -v ON_ERROR_STOP=1
 ```
 
 ## 商家入驻与员工管理
@@ -48,7 +50,7 @@ docker compose exec -T postgres psql -U tradepilot -d tradepilot -v ON_ERROR_STO
 
 ## 手动演示
 
-1. 用果园商家的管理员登录。在「商品与库存」点「新增商品」，填写「挂耳咖啡」、商品编码 `COFFEE-01`、单价 19.90 元、初始库存 10 件和安全库存 8 件。之后的日常调整在「库存调整」中登记。
+1. 用果园商家的管理员登录。在「商品与库存」点「新增商品」，填写「挂耳咖啡」、商品编码 `COFFEE-01`、单价 19.90 元、初始库存 10 件和安全库存 8 件。之后可在商品列表的「调整库存」操作中登记。
 2. 切换到果园商家的员工，录一单 3 件。到「商品与库存」查看可用库存 7 件和扣减流水。
 3. 取消这笔待发货订单，库存回到 10 件。再录一笔 3 件的订单并发货，库存保持 7 件。「发货通知」中稍后会出现该订单的通知。
 4. 切换到港湾商家，检查商品、订单和通知列表。它们只包含港湾商家的记录。
@@ -59,14 +61,23 @@ docker compose exec -T postgres psql -U tradepilot -d tradepilot -v ON_ERROR_STO
 
 ## 批量导单与采购
 
-1. 进入「批量导单」，下载 CSV 示例，把商品编码改成本店的编码，保留表头 `sku_code`。支持 UTF-8 和中文 Excel 导出的 GBK 编码。对于初始库存 10 件的商品，可以把两笔订单的数量改成 2 和 15，制造一笔库存不足。
-2. 上传 CSV 后打开批次进度。相同外部订单号的多行商品明细归为一笔订单。同一个商家在同一渠道重复导入相同的外部订单时，库存只扣一次。
+1. 在「订单管理」点击「批量导入」，下载 CSV 示例，把商品编码改成本店的编码，保留表头 `sku_code`。支持 UTF-8 和中文 Excel 导出的 GBK 编码。可以选择同一来源渠道的多份 CSV，一次提交。对于初始库存 10 件的商品，可以把两笔订单的数量改成 2 和 15，制造一笔库存不足。
+2. 每份 CSV 各建一个导入批次。文件接收后进入「导入记录」，可查看本次上传的总进度、成功和失败的订单数，以及浏览器观测到的耗时。提交失败的文件可单独重试。相同外部订单号的多行商品明细归为一笔订单。同一个商家在同一渠道重复导入相同的外部订单时，库存只扣一次。
 3. 用管理员进入「采购补货」，针对缺货商品建采购单，例如订购 12 件，先收 5 件，再收 7 件。在「商品与库存」可看到两次入库流水和收货编号。
 4. 回到原来的批次点「重试失败订单」。系统将失败订单重新排队，已成功的订单仍保留原处理结果。
+
+旧版四列 CSV 可以继续使用。新版模板的 `product_name` 和 `unit_price` 可留空，商品仍按 `sku_code` 匹配。`unit_price` 填实际成交单价（元，最多两位小数），留空时用处理订单时的店内标价。同一订单里商品编码和成交单价都相同的明细会合并，不同成交价分开记录。每笔订单合并后最多 50 条明细，每个文件最多 1000 行商品明细。
 
 待发货订单超过 24 小时会出现在「发货通知」的超时提醒区。要快速演示，可在启动前设置 `$env:SHIPMENT_REMINDER_AFTER = "15s"` 和 `$env:SHIPMENT_REMINDER_INTERVAL = "2s"`，再录一笔保持待发货的订单。扫描只生成提醒，订单状态仍由员工处理。
 
 `IMPORT_WORKERS` 可设为 1 至 16，默认 4。对比不同 worker 数时，使用同规模、不同外部订单编号的文件，并控制初始库存和 SKU 分布。
+
+## 批量操作 API
+
+- `POST /api/v1/skus/batch-adjustments`：管理员专用，携带 `Idempotency-Key` 请求头。请求示例：`{"reason":"盘点修正","items":[{"sku_id":1,"delta":5},{"sku_id":2,"delta":-2}]}`。单次最多 50 个不同 SKU，整体提交或回滚；成功返回 `items`，每项包含 `sku_id`、`delta` 和调整后 `stock`。重试同一逻辑请求时复用原幂等键。
+- `POST /api/v1/notifications/batch`：商家管理员和员工可用。请求示例：`{"order_ids":[1,2]}`。单次最多 50 个不同的已发货订单，返回 HTTP 202 及每项 `queued` 或 `already_recorded`。仅对缺失通知的订单重新排队，复用现有异步机制，不重复生成已存在的通知，不代表短信、邮件等外部渠道已发送。
+
+以上接口仅操作当前商家的记录，前端可按需接入。已有数据库需要先应用第七个迁移，保留现有数据卷。
 
 ## 后端流程
 

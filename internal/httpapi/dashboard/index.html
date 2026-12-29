@@ -69,21 +69,21 @@
     <aside class="sidebar">
       <div class="wordmark"><span class="brand-mark">T</span> TradePilot</div>
       <nav aria-label="工作台" id="merchant-nav">
-        <button type="button" data-view="inventory" aria-current="page">商品与库存</button>
-        <button type="button" data-view="stock-adjustments" id="stock-nav" hidden>库存调整</button>
-        <button type="button" data-view="orders">订单管理</button>
-        <button type="button" data-view="imports">批量导单</button>
-        <button type="button" data-view="purchases" id="purchase-nav" hidden>采购补货</button>
-        <button type="button" data-view="notifications">发货通知</button>
-        <button type="button" id="team-nav" data-view="team" hidden>员工管理</button>
-        <button type="button" id="shop-profile-nav" data-view="shop-profile" hidden>店铺设置</button>
+        <div class="nav-group"><span class="nav-label">业务管理</span>
+          <button type="button" data-view="inventory" aria-current="page"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 7 9-4 9 4v10l-9 4-9-4V7Z"/><path d="m3 7 9 4 9-4M12 11v10M7.5 5l9 4"/></svg>商品与库存</button>
+          <button type="button" data-view="orders"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V2h6v2M9 10h6M9 14h6M9 18h4"/></svg>订单管理</button>
+          <button type="button" data-view="purchases" id="purchase-nav" hidden><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h12v12H3zM15 9h4l3 4v4h-7"/><circle cx="7" cy="18" r="2"/><circle cx="18" cy="18" r="2"/></svg>采购补货</button>
+        </div>
+        <div class="nav-group nav-system" id="system-nav" hidden><span class="nav-label">系统管理</span>
+          <button type="button" data-view="team" id="team-nav" hidden><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M16 5a3 3 0 0 1 0 6M17 14a5 5 0 0 1 4 6"/></svg>员工管理</button>
+          <button type="button" data-view="shop-profile" id="shop-profile-nav" hidden><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="m10 3-1 3-3 1-3 3 2 2-1 3 3 3 3-1 2 3 3-2 3-1 2-3-2-2 1-3-3-3-3 1-1-3z"/></svg>店铺设置</button>
+        </div>
       </nav>
       <nav aria-label="平台管理" id="platform-nav" hidden>
         <button type="button" data-view="platform-shops">店铺管理</button>
         <button type="button" data-view="platform-accounts">账号管理</button>
         <button type="button" data-view="platform-audit">操作日志</button>
       </nav>
-      <a href="/docs" target="_blank" rel="noopener">API 文档 ↗</a>
     </aside>
 
     <main class="content">
@@ -93,14 +93,20 @@
       </header>
       <p id="workspace-message" class="feedback global-feedback" role="status" hidden></p>
 
-      <section id="inventory" class="view">
+      <div id="inventory-heading" class="module-heading" hidden>
         <header class="section-head">
           <h1>商品与库存</h1>
           <div class="actions">
             <button class="secondary" data-refresh type="button">刷新</button>
-            <button class="primary" id="open-catalog" type="button" hidden>新增商品</button>
+            <button class="primary" id="open-catalog" type="button" hidden>＋ 新增商品</button>
           </div>
         </header>
+        <div class="module-tabs" aria-label="商品与库存视图">
+          <button type="button" data-tab="inventory">商品列表</button>
+          <button type="button" data-tab="stock-movements">库存流水</button>
+        </div>
+      </div>
+      <section id="inventory" class="view module-view">
         <form id="catalog-search" class="table-tools" role="search">
           <input name="query" type="search" placeholder="搜索商品名称或编码" aria-label="搜索商品" maxlength="120">
           <select name="status" aria-label="商品状态">
@@ -115,7 +121,6 @@
               <tbody id="sku-table"></tbody>
             </table>
           </div>
-          <div class="details" id="movement-details" hidden></div>
           <div class="pagination" id="catalog-pages" hidden>
             <button class="secondary" id="catalog-previous" type="button">上一页</button>
             <button class="secondary" id="catalog-next" type="button">下一页</button>
@@ -124,46 +129,35 @@
 
       </section>
 
-      <section id="stock-adjustments" class="view" hidden>
-        <header class="section-head">
-          <h1>库存调整</h1>
-          <button class="secondary" data-refresh type="button">刷新</button>
-        </header>
-        <div class="stock-layout">
-          <div class="panel table-panel stock-overview">
-            <div class="scroll">
-              <table>
-                <thead><tr><th>商品名称</th><th>商品编码</th><th>可用库存</th><th>操作</th></tr></thead>
-                <tbody id="stock-table"></tbody>
-              </table>
-            </div>
-          </div>
-          <form id="stock-form" class="panel form-panel">
-            <h2>录入调整</h2>
-            <label>商品编码<select name="sku" required></select></label>
-            <p class="stock-balance" hidden>当前可用库存 <strong id="stock-on-hand"></strong></p>
-            <label>调整数量<input name="delta" type="number" min="-1000000" max="1000000" placeholder="例如 5 或 −3" aria-describedby="stock-delta-help" required></label>
-            <p class="field-help stock-help" id="stock-delta-help">正数增加库存，负数减少库存。</p>
-            <label>调整原因<input name="reason" placeholder="例如 盘点修正" maxlength="120" required></label>
-            <button class="primary" type="submit">保存调整</button>
-          </form>
+      <section id="stock-movements" class="view module-view" hidden>
+        <div class="table-tools movement-tools">
+          <label for="movement-sku">商品<select id="movement-sku"></select></label>
         </div>
+        <div class="panel table-panel" id="movement-details"></div>
       </section>
 
-      <section id="orders" class="view" hidden>
+      <div id="orders-heading" class="module-heading" hidden>
         <header class="section-head">
-          <div><h1>订单管理</h1><p>录单时扣减库存。待发货的订单可以发货或取消。</p></div>
-          <button class="secondary" data-refresh type="button">刷新</button>
-        </header>
-        <form id="order-form" class="panel form-panel order-form">
-          <h2>手工录单</h2>
-          <label>客户名称<input name="customer" placeholder="演示客户" maxlength="120" required></label>
-          <div id="order-items"></div>
+          <h1>订单管理</h1>
           <div class="actions">
-            <button class="secondary" id="add-item" type="button">添加商品</button>
-            <button class="primary" type="submit">提交订单</button>
+            <button class="secondary" data-refresh type="button">刷新</button>
+            <button class="secondary" id="open-import" type="button">批量导入</button>
+            <button class="primary" id="open-order" type="button">＋ 新建订单</button>
           </div>
-        </form>
+        </header>
+        <div class="module-tabs" aria-label="订单管理视图">
+          <button type="button" data-tab="orders">订单列表</button>
+          <button type="button" data-tab="imports">导入记录</button>
+          <button type="button" data-tab="notifications">发货通知</button>
+        </div>
+      </div>
+      <section id="orders" class="view module-view" hidden>
+        <div class="table-tools order-filters" aria-label="订单状态">
+          <button type="button" data-order-status="" aria-pressed="true">全部订单</button>
+          <button type="button" data-order-status="pending" aria-pressed="false">待发货</button>
+          <button type="button" data-order-status="shipped" aria-pressed="false">已发货</button>
+          <button type="button" data-order-status="cancelled" aria-pressed="false">已取消</button>
+        </div>
         <div class="panel table-panel">
           <div class="scroll">
             <table>
@@ -179,18 +173,19 @@
         </div>
       </section>
 
-      <section id="imports" class="view" hidden>
-        <header class="section-head">
-          <div><h1>批量导单</h1><p>上传渠道订单 CSV，后台按外部订单号归并和处理。</p></div>
-          <button class="secondary" data-refresh type="button">刷新</button>
-        </header>
-        <form id="import-form" class="panel form-panel order-form">
-          <div class="section-head"><h2>上传订单</h2><a download href="/assets/orders-template.csv">下载 CSV 示例</a></div>
-          <label>来源渠道<input name="source" value="线下订单" maxlength="80" required></label>
-          <label>CSV 文件<input name="file" type="file" accept=".csv,text/csv" required></label>
-          <p class="field-help">把示例里的商品编码改成你店内的编码。一个文件最多 1000 行商品明细。</p>
-          <button class="primary" type="submit">开始导入</button>
-        </form>
+      <section id="imports" class="view module-view" hidden>
+        <section class="panel import-run" id="import-run" aria-labelledby="import-run-title" tabindex="-1" hidden>
+          <header class="import-run-head">
+            <div>
+              <h2 id="import-run-title">本次导入</h2>
+              <p class="field-help" id="import-run-files"></p>
+            </div>
+            <span id="import-run-time"></span>
+          </header>
+          <p class="import-run-status" id="import-run-status" role="status"></p>
+          <progress id="import-run-progress" value="0" aria-label="订单处理进度"></progress>
+          <p class="field-help" id="import-run-counts"></p>
+        </section>
         <div class="panel table-panel">
           <div class="scroll">
             <table>
@@ -255,11 +250,7 @@
         </form>
       </section>
 
-      <section id="notifications" class="view" hidden>
-        <header class="section-head">
-          <div><h1>发货通知</h1><p>订单发货后由后台任务生成通知，稍后可刷新查看。</p></div>
-          <button class="secondary" data-refresh type="button">刷新</button>
-        </header>
+      <section id="notifications" class="view module-view" hidden>
         <div class="panel table-panel">
           <div class="scroll">
             <table>
@@ -359,6 +350,36 @@
           </div>
         </div>
       </section>
+      <dialog id="order-dialog" class="operation-dialog" aria-labelledby="order-dialog-title">
+        <div class="dialog-head"><h2 id="order-dialog-title">新建订单</h2><button type="button" class="plain-button" data-close-dialog aria-label="关闭">×</button></div>
+        <form id="order-form" class="operation-form">
+          <label>客户名称<input name="customer" placeholder="演示客户" maxlength="120" required></label>
+          <div id="order-items"></div>
+          <div class="actions">
+            <button class="secondary" id="add-item" type="button">添加商品</button>
+            <button class="primary" type="submit">提交订单</button>
+          </div>
+        <p class="feedback" id="order-dialog-error" role="alert" hidden></p>
+        </form>
+      </dialog>
+      <dialog id="import-dialog" class="operation-dialog" aria-labelledby="import-dialog-title">
+        <div class="dialog-head"><h2 id="import-dialog-title">批量导入</h2><button type="button" class="plain-button" data-close-dialog aria-label="关闭">×</button></div>
+        <form id="import-form" class="operation-form">
+          <a class="template-link" download href="/assets/orders-template.csv">下载 CSV 模板</a>
+          <label>来源渠道<input name="source" value="线下订单" maxlength="80" required></label>
+          <label>CSV 文件<input name="file" type="file" accept=".csv,text/csv" multiple required aria-describedby="import-file-help"></label>
+          <p class="field-help" id="import-file-help">可以多选同一渠道的 CSV，每份最多 1000 行明细。成交单价留空时使用店内标价。</p>
+          <div class="import-upload-results" id="import-upload-results" hidden>
+            <p id="import-upload-status" class="field-help" role="status"></p>
+            <ul id="import-upload-list" aria-label="文件提交结果"></ul>
+          </div>
+          <p class="feedback" id="import-dialog-error" role="alert" hidden></p>
+          <div class="import-upload-actions">
+            <button class="secondary" id="open-import-records" type="button" hidden>查看订单处理进度</button>
+            <button class="primary" type="submit" disabled>开始导入</button>
+          </div>
+        </form>
+      </dialog>
     </main>
   </div>
 
@@ -384,6 +405,47 @@
       <div class="dialog-actions catalog-actions">
         <button type="button" class="secondary" data-close-dialog>取消</button>
         <button type="submit" class="primary" id="save-catalog">创建商品</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="stock-dialog" aria-labelledby="stock-dialog-title" aria-describedby="stock-item-name stock-item-code">
+    <div class="dialog-head">
+      <h2 id="stock-dialog-title">调整库存</h2>
+      <button type="button" class="plain-button" data-close-stock aria-label="关闭库存调整">×</button>
+    </div>
+    <div class="stock-item">
+      <strong id="stock-item-name"></strong>
+      <span id="stock-item-code"></span>
+    </div>
+    <form id="stock-form">
+      <fieldset class="stock-fields" id="stock-fields">
+        <fieldset class="stock-direction">
+          <legend>调整方向</legend>
+          <div class="stock-options">
+            <label><input type="radio" name="direction" value="increase" checked autofocus><span><b aria-hidden="true">+</b> 增加库存</span></label>
+            <label><input type="radio" name="direction" value="decrease"><span><b aria-hidden="true">−</b> 减少库存</span></label>
+          </div>
+        </fieldset>
+        <div class="stock-quantity-field">
+          <label for="stock-quantity">调整数量</label>
+          <div class="stock-quantity">
+            <input id="stock-quantity" name="quantity" type="text" inputmode="numeric" autocomplete="off" aria-describedby="stock-quantity-error" required>
+            <span aria-hidden="true">件</span>
+          </div>
+          <p id="stock-quantity-error" hidden></p>
+        </div>
+        <div class="stock-preview">
+          <div><span>当前库存</span><strong id="stock-on-hand"></strong></div>
+          <span aria-hidden="true">→</span>
+          <div><span>预计调整后</span><output id="stock-after" aria-label="预计调整后库存">—</output></div>
+        </div>
+        <label>调整原因<input name="reason" placeholder="例如 盘点修正" maxlength="120" required></label>
+      </fieldset>
+      <p class="feedback" id="stock-error" role="alert" hidden></p>
+      <div class="dialog-actions stock-actions">
+        <button type="button" class="secondary" data-close-stock>取消</button>
+        <button type="submit" class="primary">保存调整</button>
       </div>
     </form>
   </dialog>

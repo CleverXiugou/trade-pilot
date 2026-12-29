@@ -64,7 +64,10 @@ func testStore(t *testing.T) *store.Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { data.DB().Close() })
-	for _, migration := range []string{"schema.sql", "002_shipments.sql", "003_operations.sql", "004_accounts.sql", "005_shop_team.sql", "006_catalog_lifecycle.sql"} {
+	for _, migration := range []string{
+		"schema.sql", "002_shipments.sql", "003_operations.sql", "004_accounts.sql",
+		"005_shop_team.sql", "006_catalog_lifecycle.sql", "007_batch_operations.sql", "008_order_item_prices.sql",
+	} {
 		ddl, err := os.ReadFile(filepath.Join("..", "..", "db", migration))
 		if err != nil {
 			t.Fatal(err)
