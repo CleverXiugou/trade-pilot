@@ -3,10 +3,10 @@ server:
   gin_mode: "release"
 
 database:
-  url: "postgres://tradepilot:tradepilot@127.0.0.1:5432/tradepilot?sslmode=disable"
+  url: "postgres://tradepilot:tradepilot@127.0.0.1:55440/tradepilot?sslmode=disable"
 
 redis:
-  url: "redis://127.0.0.1:6379/0"
+  url: "redis://127.0.0.1:56380/0"
 
 import:
   workers: 4
@@ -21,8 +21,7 @@ agent:
   model: ""
   api_key: ""
 
-# Optional: used by seed-demo and bootstrap-admin, not required to start the server.
-# Prefer temporary environment variables for these one-time passwords.
+# Fill the bootstrap settings in local config.yaml when initializing accounts.
 bootstrap:
   demo_password: ""
   platform_admin_email: "platform@tradepilot.example"

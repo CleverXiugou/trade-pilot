@@ -64,17 +64,27 @@ func testStore(t *testing.T) *store.Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { data.DB().Close() })
-	for _, migration := range []string{
-		"schema.sql", "002_shipments.sql", "003_operations.sql", "004_accounts.sql",
-		"005_shop_team.sql", "006_catalog_lifecycle.sql", "007_batch_operations.sql", "008_order_item_prices.sql",
-	} {
-		ddl, err := os.ReadFile(filepath.Join("..", "..", "db", migration))
+	migrationsDir := filepath.Join("..", "..", "db", "migrations")
+	migrations, err := os.ReadDir(migrationsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied := 0
+	for _, migration := range migrations {
+		if migration.IsDir() || filepath.Ext(migration.Name()) != ".sql" {
+			continue
+		}
+		ddl, err := os.ReadFile(filepath.Join(migrationsDir, migration.Name()))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if _, err := data.DB().ExecContext(ctx, string(ddl)); err != nil {
-			t.Fatal(err)
+			t.Fatalf("apply migration %s: %v", migration.Name(), err)
 		}
+		applied++
+	}
+	if applied == 0 {
+		t.Fatal("no SQL migrations found")
 	}
 	if err := data.SeedDemo(ctx, demoPassword); err != nil {
 		t.Fatal(err)

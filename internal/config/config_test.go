@@ -27,7 +27,8 @@ func TestExampleConfiguration(t *testing.T) {
 	if err := cfg.ValidateServer(); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Database.URL == "" || cfg.Redis.URL != "redis://127.0.0.1:6379/0" ||
+	if cfg.Database.URL != "postgres://tradepilot:tradepilot@127.0.0.1:55440/tradepilot?sslmode=disable" ||
+		cfg.Redis.URL != "redis://127.0.0.1:56380/0" ||
 		cfg.Server.Address != "127.0.0.1:8080" || cfg.Server.GinMode != "release" ||
 		cfg.Import.Workers != 4 || cfg.Import.RedisReservations ||
 		cfg.Shipment.ReminderAfter != 24*time.Hour || cfg.Shipment.ReminderInterval != 15*time.Second {

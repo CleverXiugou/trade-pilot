@@ -4,44 +4,52 @@ TradePilot 是一个用 Go 实现的多租户订单、库存与采购后台。�
 
 ## 本地运行
 
-需要 Go 1.25 或更新版本，以及支持 Docker Compose 的 Docker 环境。以下命令在 PowerShell 中运行。
+Windows 开发环境使用本机的 Go 1.25+ 和 PostgreSQL 17，以及 Ubuntu WSL2 里的 Redis。默认连接为 PostgreSQL `127.0.0.1:55440` 和 Redis `127.0.0.1:56380`。
+
+### 应用配置
+
+首次配置时，将 `config.example.yaml` 复制为项目根目录的 `config.yaml`。后端监听地址、数据库连接、导单 worker 数量、提醒间隔和 Agent 设置统一在这个文件里修改，重启 Go 服务后生效。已有的同名环境变量优先于 YAML。
+
+PostgreSQL 的监听地址和端口由数据目录下的 `postgresql.conf` 管理，WSL Redis 的服务配置在 `/etc/tradepilot/redis.conf`。`config.yaml` 中的连接地址指向这两个服务。
+
+`config.yaml` 已加入 `.gitignore`，本地的 Agent API Key 和初始化密码可以填在这个文件里。
+
+### 日常启动与关闭
+
+本机的共享 PostgreSQL 实例位于 `%LOCALAPPDATA%\PostgreSQL\17`。可以在任意 PowerShell 目录启动 PostgreSQL 和 Redis。
 
 ```powershell
-docker compose up -d --wait
-if (-not (Test-Path config.yaml)) { Copy-Item config.example.yaml config.yaml }
-$env:DEMO_PASSWORD = "Pilot-Local-2026"
-go run ./cmd/tradepilot seed-demo
-Remove-Item Env:DEMO_PASSWORD
-$env:PLATFORM_ADMIN_PASSWORD = Read-Host "设置平台管理员密码" -MaskInput
-go run ./cmd/tradepilot bootstrap-admin
-Remove-Item Env:PLATFORM_ADMIN_PASSWORD
+& "$env:LOCALAPPDATA\PostgreSQL\17\pgsql\bin\pg_ctl.exe" -D "$env:LOCALAPPDATA\PostgreSQL\17\data" -l "$env:LOCALAPPDATA\PostgreSQL\17\postgresql.log" -w start
+wsl.exe -d Ubuntu -u root --exec systemctl start tradepilot-redis.service
+```
+
+在 TradePilot 项目根目录启动 Go 后端。
+
+```powershell
 go run ./cmd/tradepilot
 ```
 
-首次配置后，日常启动只需在项目根目录执行 `go run ./cmd/tradepilot`（若 PostgreSQL 或 Redis 尚未启动，先执行 `docker compose up -d --wait`）。无需重复初始化账号或配置环境变量。
+打开 [TradePilot](http://127.0.0.1:8080/)，输入邮箱和密码，系统会按账号角色进入商家工作台或平台控制台。也可以用 [Swagger UI](http://127.0.0.1:8080/docs) 直接调用 API。Navicat 连接 PostgreSQL 的 `tradepilot` 数据库，端口为 `55440`。
 
-应用默认从当前工作目录读取 `config.yaml`，其中统一管理 HTTP 地址、PostgreSQL、Redis、导单 worker、提醒间隔和 Agent 设置。配置优先级为：**非空环境变量 > YAML 配置 > 程序默认值**。原有 `DATABASE_URL`、`REDIS_URL` 等环境变量仍然可用，方便容器部署与临时覆盖；如不需要覆盖，清除对应环境变量即可。也可设置 `TRADEPILOT_CONFIG` 指定其他配置文件路径，显式指定的文件不存在时会报错。
+要关闭本地服务，先在 Go 服务的终端按 `Ctrl+C`，再停止 Redis 和 PostgreSQL。
 
-`config.example.yaml` 是可提交的配置模板，实际的 `config.yaml` 已加入 `.gitignore`。Agent API Key 和初始化密码只填入本地配置或用环境变量提供，不应提交到 Git。程序不会自动把 Compose 的环境变量传递到 Go 进程。
+```powershell
+wsl.exe -d Ubuntu -u root --exec systemctl stop tradepilot-redis.service
+& "$env:LOCALAPPDATA\PostgreSQL\17\pgsql\bin\pg_ctl.exe" -D "$env:LOCALAPPDATA\PostgreSQL\17\data" -m fast -w stop
+```
 
-打开 [TradePilot](http://127.0.0.1:8080/)，输入邮箱和密码，系统会按账号角色进入商家工作台或平台控制台。也可以用 [Swagger UI](http://127.0.0.1:8080/docs) 直接调用 API。
+### 账号初始化
+
+需要创建演示店铺时，在本地 `config.yaml` 填写 `bootstrap.demo_password`，运行 `go run ./cmd/tradepilot seed-demo`。
+
+需要初始化平台管理员时，填写 `bootstrap.platform_admin_email` 和 `bootstrap.platform_admin_password`，运行 `go run ./cmd/tradepilot bootstrap-admin`。
 
 | 商家 | 管理员 | 员工 |
 | --- | --- | --- |
 | 果园商家 `orchard` | `admin@orchard.example` | `staff@orchard.example` |
 | 港湾商家 `harbor` | `admin@harbor.example` | `staff@harbor.example` |
 
-表中的商家账号使用第一次创建时设置的 `DEMO_PASSWORD`。平台管理员用 `bootstrap-admin` 初始化，重复运行会保留已有账号的密码。新设密码长度为 6–18 个字符，已有账号仍可用原密码登录。如果本机已有 Compose 数据卷，在启动新版 Go 服务前运行下列命令，保留已有账号、订单和库存。原有邮箱如果在多家店铺重复，先处理重复账号，再应用第四个迁移。
-
-```powershell
-docker compose exec -T postgres psql -U tradepilot -d tradepilot -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/02-shipments.sql
-docker compose exec -T postgres psql -U tradepilot -d tradepilot -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/03-operations.sql
-docker compose exec -T postgres psql -U tradepilot -d tradepilot -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/04-accounts.sql
-docker compose exec -T postgres psql -U tradepilot -d tradepilot -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/05-shop-team.sql
-docker compose exec -T postgres psql -U tradepilot -d tradepilot -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/06-catalog-lifecycle.sql
-Get-Content -Raw -Encoding utf8 db/007_batch_operations.sql | docker compose exec -T postgres psql -U tradepilot -d tradepilot -v ON_ERROR_STOP=1
-Get-Content -Raw -Encoding utf8 db/008_order_item_prices.sql | docker compose exec -T postgres psql -U tradepilot -d tradepilot -v ON_ERROR_STOP=1
-```
+表中的商家账号使用第一次创建时设置的演示密码。重复运行 `bootstrap-admin` 会保留已有平台管理员的密码。新设密码长度为 6–18 个字符。
 
 ## 商家入驻与员工管理
 
@@ -73,18 +81,18 @@ Get-Content -Raw -Encoding utf8 db/008_order_item_prices.sql | docker compose ex
 
 旧版四列 CSV 可以继续使用。新版模板的 `product_name` 和 `unit_price` 可留空，商品仍按 `sku_code` 匹配。`unit_price` 填实际成交单价（元，最多两位小数），留空时用处理订单时的店内标价。同一订单里商品编码和成交单价都相同的明细会合并，不同成交价分开记录。每笔订单合并后最多 50 条明细，每个文件最多 1000 行商品明细。
 
-待发货订单超过 24 小时会出现在「发货通知」的超时提醒区。要快速演示，可在启动前设置 `$env:SHIPMENT_REMINDER_AFTER = "15s"` 和 `$env:SHIPMENT_REMINDER_INTERVAL = "2s"`，再录一笔保持待发货的订单。扫描只生成提醒，订单状态仍由员工处理。
+待发货订单超过 24 小时会出现在「发货通知」的超时提醒区。要快速演示，在 `config.yaml` 把 `shipment.reminder_after` 改成 `15s`，把 `shipment.reminder_interval` 改成 `2s`，重启后录一笔待发货订单。扫描只生成提醒，订单状态仍由员工处理。
 
-`IMPORT_WORKERS` 可设为 1 至 16，默认 4。每次领取最多 100 笔订单，按店铺批量写入。每个批次内，相同商品的扣减合并成一次库存更新，订单明细和库存流水逐单保存。批量事务与已有订单冲突或遇到业务校验失败时，逐笔处理以保留每笔订单的结果。对比不同 worker 数时，使用同规模、不同外部订单编号的文件，并控制初始库存和商品分布。
+`config.yaml` 中的 `import.workers` 可设为 1 至 16，默认 4。每次领取最多 100 笔订单，按店铺批量写入。每个批次内，相同商品的扣减合并成一次库存更新，订单明细和库存流水逐单保存。批量事务与已有订单冲突或遇到业务校验失败时，逐笔处理以保留每笔订单的结果。对比不同 worker 数时，使用同规模、不同外部订单编号的文件，并控制初始库存和商品分布。
 
-本地可设置 `IMPORT_REDIS_RESERVATIONS=true` 并配置 `REDIS_URL`，对比批量写入前加一层短时库存预占的表现。PostgreSQL 提交后订单才算导入成功。Redis 暂时不可用或预占未获准时，库存由 PostgreSQL 按当前数据校验。
+本地可将 `import.redis_reservations` 改成 `true` 并填写 `redis.url`，对比批量写入前加一层短时库存预占的表现。PostgreSQL 提交后订单才算导入成功。Redis 暂时不可用或预占未获准时，库存由 PostgreSQL 按当前数据校验。
 
 ## 批量操作 API
 
 - `POST /api/v1/skus/batch-adjustments`：管理员专用，携带 `Idempotency-Key` 请求头。请求示例：`{"reason":"盘点修正","items":[{"sku_id":1,"delta":5},{"sku_id":2,"delta":-2}]}`。单次最多 50 个不同 SKU，整体提交或回滚；成功返回 `items`，每项包含 `sku_id`、`delta` 和调整后 `stock`。重试同一逻辑请求时复用原幂等键。
 - `POST /api/v1/notifications/batch`：商家管理员和员工可用。请求示例：`{"order_ids":[1,2]}`。单次最多 50 个不同的已发货订单，返回 HTTP 202 及每项 `queued` 或 `already_recorded`。仅对缺失通知的订单重新排队，复用现有异步机制，不重复生成已存在的通知，不代表短信、邮件等外部渠道已发送。
 
-以上接口仅操作当前商家的记录，前端可按需接入。已有数据库需要先应用第七个迁移，保留现有数据卷。
+以上接口仅操作当前商家的记录，前端可按需接入。
 
 ## 后端流程
 
@@ -96,15 +104,13 @@ Get-Content -Raw -Encoding utf8 db/008_order_item_prices.sql | docker compose ex
 - [采购收货](internal/store/purchases.go) 在同一事务内更新采购明细、库存和流水。每次收货使用独立的幂等键。
 - [提醒扫描](internal/operations/reminders.go) 用 ticker 定期扫描超时订单，以数据库唯一约束保证同一笔订单只生成一条提醒。
 
-Redis 短暂不可用时，发货事件保存在 PostgreSQL 等待投递。Redis Streams 未确认的消息会在空闲至少 30 秒后重新领取。Compose 为 Redis 开启 AOF 持久化。运营 Agent 原型保留在代码中，商家后台的演示流程使用传统业务接口。
+Redis 短暂不可用时，发货事件保存在 PostgreSQL 等待投递。Redis Streams 未确认的消息会在空闲至少 30 秒后重新领取。本地 Redis 服务使用 AOF 持久化。运营 Agent 原型保留在代码中，商家后台的演示流程使用传统业务接口。
 
 ## 自动验证
 
 ```powershell
 go vet ./...
-$env:TRADEPILOT_TEST_DATABASE_URL = "postgres://tradepilot:tradepilot@127.0.0.1:5432/tradepilot?sslmode=disable"
-$env:TRADEPILOT_TEST_REDIS_URL = "redis://127.0.0.1:6379/0"
 go test -count=1 ./...
 ```
 
-集成测试在 PostgreSQL 中创建独立 schema，并在 Redis 中使用单独的测试消息流。覆盖并发扣库存、重复下单与取消、多 SKU 事务回滚、角色权限、租户隔离、CSV 重传去重、分批收货与超收回滚、补货后重试导单、超时提醒去重，以及 Redis 恢复后的通知补发。
+数据库集成测试需要为临时 schema 提供建表 SQL。日常运行上面的命令时，留空 `TRADEPILOT_TEST_DATABASE_URL` 和 `TRADEPILOT_TEST_REDIS_URL`，仅执行无需连接数据库或 Redis 的测试。
